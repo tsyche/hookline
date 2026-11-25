@@ -260,6 +260,26 @@ run_case "write-ask" claude "$ASK" \
 run_case "disabled-flag" claude "$DEFER" \
   "$(payload Bash '{"command":"rm -rf /tmp/x"}')" disabled
 
+# Permission modes that don't prompt must defer: a hook "ask" overrides the
+# mode, so auto mode prompted on every Edit/Write (2026-11-25).
+mode_payload() { # mode_payload <mode> <tool_name> <tool_input-json>
+  payload "$2" "$3" | jq -c --arg m "$1" '. + {permission_mode: $m}'
+}
+run_case "auto-mode-write-defers" claude "$DEFER" \
+  "$(mode_payload auto Write '{"file_path":"/tmp/x"}')"
+run_case "auto-mode-bash-defers" claude "$DEFER" \
+  "$(mode_payload auto Bash '{"command":"rm -rf /tmp/x"}')"
+run_case "bypass-mode-bash-defers" claude "$DEFER" \
+  "$(mode_payload bypassPermissions Bash '{"command":"rm -rf /tmp/x"}')"
+run_case "acceptedits-mode-edit-defers" claude "$DEFER" \
+  "$(mode_payload acceptEdits Edit '{"file_path":"/tmp/x"}')"
+run_case "acceptedits-mode-bash-asks" claude "$ASK" \
+  "$(mode_payload acceptEdits Bash '{"command":"rm -rf /tmp/x"}')"
+run_case "default-mode-write-asks" claude "$ASK" \
+  "$(mode_payload default Write '{"file_path":"/tmp/x"}')"
+run_case_log "auto-mode-no-notify" claude "starting" hasnt \
+  "$(mode_payload auto Write '{"file_path":"/tmp/x"}')" "" "$DEFER"
+
 # ── Registry-gate cases: only meaningful once the entry gained HOOKLINE_PROVIDERS
 #    (skipped against the pre-refactor monolith, which has no gate) ──
 if grep -q "HOOKLINE_PROVIDERS" "$HOOK"; then

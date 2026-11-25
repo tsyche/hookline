@@ -281,6 +281,13 @@ core_main() {
 
   INPUT=$(cat)
   adapter_normalize
+
+  # Optional adapter hook: the provider's own permission mode won't prompt.
+  if declare -F adapter_mode_skips_prompt >/dev/null && adapter_mode_skips_prompt; then
+    log "permission mode ${PERMISSION_MODE:-?} won't prompt for ${TOOL_NAME:-?} → defer silently"
+    adapter_emit_decision defer
+    exit 0
+  fi
   PROJECT=$(basename "$CWD" 2>/dev/null || echo "unknown")
 
   # Notification title label. Inside tmux, show "session / project" so the title

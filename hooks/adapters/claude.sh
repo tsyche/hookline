@@ -20,6 +20,7 @@ adapter_normalize() {
   CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
   TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty')
   SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
+  PERMISSION_MODE=$(echo "$INPUT" | jq -r '.permission_mode // "default"')
   # question flow state (build_question_message in core.sh fills the pieces it
   # needs; permissions leave these empty → default trio, no typed options)
   IS_QUESTION=""
@@ -63,6 +64,18 @@ adapter_allowlist() {
       fi
     done <<< "$patterns"
   done
+  return 1
+}
+
+# Return 0 when the session's permission mode won't prompt for this tool. A
+# hook "ask" overrides the mode, so emitting it here forced a prompt on every
+# Edit/Write under auto mode. Defer and skip the phone flow instead.
+adapter_mode_skips_prompt() {
+  case "$PERMISSION_MODE" in
+    auto|bypassPermissions|dontAsk) return 0 ;;
+    acceptEdits)
+      case "$TOOL_NAME" in Edit|Write|NotebookEdit) return 0 ;; esac ;;
+  esac
   return 1
 }
 
