@@ -37,13 +37,14 @@ just logs          # tail hook + daemon logs while testing
 ```
 
 `just hooks` points `core.hooksPath` at the vendored `.githooks/`: pre-commit
-keeps `CLAUDE.md` synced from `AGENTS.md` and runs `just check-docs`; pre-push
+commits `CLAUDE.md` as a copy of the staged `AGENTS.md` and runs `just check-docs`; pre-push
 runs `just check-gates` so nothing broken leaves your machine. Both skip
 gracefully when `just` or the recipe is absent, and both accept git's normal
 `--no-verify` bypass. CI runs the same checks either way.
 
 `just check-gates` composes: `lint golden test-daemon test-plugin doctor-test
-status-test patterns-test install-test release-smoke-test check-docs`. The
+status-test patterns-test install-test release-smoke-test pre-commit-test
+check-docs`. The
 sandboxed suites run against a fake `HOME` and never touch the network,
 launchd, or your real config.
 
