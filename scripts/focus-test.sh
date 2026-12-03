@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sandboxed checks for focus_prompt_window (Phase 7 bare-terminal multi-session
-# targeting) — HOOKLINE_FOCUS_DRY_RUN=1 prints the focus command instead of
+# Sandboxed checks for focus_prompt_window and iterm_send (bare-terminal
+# multi-session targeting) — HOOKLINE_FOCUS_DRY_RUN=1 prints the focus command instead of
 # running osascript/wezterm, so assertions run offline with no Accessibility
 # or terminal-control requirements.
 #
@@ -19,8 +19,19 @@ run_focus() { # run_focus <extra env KEY=VAL ...> — output in $out, rc in $rc
   # Clear terminal env first — the test may run inside a real terminal whose
   # TERM_PROGRAM/TERM_SESSION_ID would otherwise leak into "unset" cases.
   out=$(env -u TERM_PROGRAM -u TERM_SESSION_ID -u WEZTERM_PANE \
-    HOOKLINE_FOCUS_DRY_RUN=1 "$@" bash -c \
+    HOOKLINE_FOCUS_DRY_RUN=1 HOOKLINE_PROMPT_TTY="" "$@" bash -c \
     "source '$REPO/hooks/core.sh'; focus_prompt_window" 2>&1)
+  rc=$?
+}
+
+run_iterm() { # run_iterm <env KEY=VAL ...> [-- parts...] — default part "1"
+  local envs=() parts=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+  [ "${1:-}" = "--" ] && { shift; parts=("$@"); }
+  [ ${#parts[@]} -gt 0 ] || parts=(1)
+  out=$(env -u TERM_PROGRAM -u TERM_SESSION_ID -u WEZTERM_PANE \
+    HOOKLINE_FOCUS_DRY_RUN=1 HOOKLINE_PROMPT_TTY="" "${envs[@]}" bash -c \
+    "source '$REPO/hooks/core.sh'; iterm_send \"\$@\"" _ "${parts[@]}" 2>&1)
   rc=$?
 }
 
@@ -39,21 +50,34 @@ expect_rc() { # expect_rc <name> <want:0|nonzero>
   else fail "$1 (rc=$rc, wanted $2)"; fi
 }
 
-# ── 1. iTerm2: prefixed TERM_SESSION_ID → selects UUID suffix session ──
+# ── 1. iTerm2 never focuses (iterm_send writes to the session directly) ──
 run_focus TERM_PROGRAM=iTerm.app TERM_SESSION_ID="w0t1p2:EE10DC2D-81E3-4357-B9B2-38EA13CDE463"
+expect_rc "iterm-no-focus-rc" nonzero
+absent "iterm-no-focus-no-osascript" 'osascript'
+
+# ── 2. iterm_send: prefixed TERM_SESSION_ID → targets the UUID suffix ──
+run_iterm TERM_PROGRAM=iTerm.app TERM_SESSION_ID="w0t1p2:EE10DC2D-81E3-4357-B9B2-38EA13CDE463"
 expect_rc "iterm-prefixed-rc" 0
-contains "iterm-prefixed-selects-uuid" 'set want to "EE10DC2D-81E3-4357-B9B2-38EA13CDE463"'
+contains "iterm-prefixed-selects-uuid" 'iterm_send id EE10DC2D-81E3-4357-B9B2-38EA13CDE463 '
 absent "iterm-prefixed-strips-prefix" 'w0t1p2:EE10DC2D'
 
-# ── 2. iTerm2: bare UUID session id (older builds) passes through ──
-run_focus TERM_PROGRAM=iTerm.app TERM_SESSION_ID="1BDECB41-1FF3-4917-8A1E-055B806AFEF9"
-expect_rc "iterm-bare-rc" 0
-contains "iterm-bare-selects-id" 'set want to "1BDECB41-1FF3-4917-8A1E-055B806AFEF9"'
+# ── 2b. bare UUID session id (older builds) passes through ──
+run_iterm TERM_PROGRAM=iTerm.app TERM_SESSION_ID="1BDECB41-1FF3-4917-8A1E-055B806AFEF9"
+contains "iterm-bare-selects-id" 'iterm_send id 1BDECB41-1FF3-4917-8A1E-055B806AFEF9 '
 
-# ── 3. iTerm2 without TERM_SESSION_ID → no stable id, fallback signaled ──
-run_focus TERM_PROGRAM=iTerm.app
+# ── 3. no TERM_SESSION_ID or tty → can't target ──
+run_iterm TERM_PROGRAM=iTerm.app
 expect_rc "iterm-no-id-rc" nonzero
-absent "iterm-no-id-no-osascript" 'osascript'
+absent "iterm-no-id-no-send" 'iterm_send'
+
+# ── 3b. no TERM_SESSION_ID → targets the session by tty ──
+run_iterm TERM_PROGRAM=iTerm.app HOOKLINE_PROMPT_TTY=/dev/ttys004
+expect_rc "iterm-tty-rc" 0
+contains "iterm-tty-selects-tty" 'iterm_send tty /dev/ttys004 '
+
+# ── 3c. key tokens: Enter → empty write + newline, Escape/C-c → raw bytes ──
+run_iterm TERM_PROGRAM=iTerm.app TERM_SESSION_ID="X" -- "a b" Enter Escape C-c
+contains "iterm-parts" "iterm_send id X N:a\\ b Y \$'N:\\E' \$'N:\\003'"
 
 # ── 4. WezTerm: WEZTERM_PANE → activate-pane --pane-id ──
 run_focus TERM_PROGRAM=WezTerm WEZTERM_PANE="42"
@@ -65,10 +89,15 @@ run_focus TERM_PROGRAM=WezTerm
 expect_rc "wezterm-no-pane-rc" nonzero
 absent "wezterm-no-pane-no-cli" 'activate-pane'
 
-# ── 6. Terminal.app → no stable id, frontmost fallback kept ──
+# ── 6. Terminal.app without a tty → can't target ──
 run_focus TERM_PROGRAM=Apple_Terminal TERM_SESSION_ID="whatever"
 expect_rc "terminal-app-rc" nonzero
 absent "terminal-app-no-osascript" 'osascript'
+
+# ── 6b. Terminal.app → selects the tab by tty ──
+run_focus TERM_PROGRAM=Apple_Terminal HOOKLINE_PROMPT_TTY=/dev/ttys007
+expect_rc "terminal-app-tty-rc" 0
+contains "terminal-app-tty-selects" 'if tty of t is "/dev/ttys007"'
 
 # ── 7. Unknown terminal → fallback ──
 run_focus TERM_PROGRAM=vscode TERM_SESSION_ID="whatever"

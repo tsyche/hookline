@@ -235,9 +235,16 @@ adapter_inject() {
     else
       tmux send-keys -t "$TMUX_PANE" "$digit" 2>/dev/null
     fi
+  elif [ "$proc" = "iTerm2" ]; then
+    log "background: injecting '$action' ($label) via iTerm2 write text"
+    if [ "$action" = "deny" ]; then
+      iterm_or_refuse C-c
+    else
+      iterm_or_refuse "$digit"
+    fi
   else
-    log "background: injecting '$action' ($label) via frontmost app (osascript)"
-    focus_prompt_window || true
+    focus_or_refuse || return 0
+    log "background: injecting '$action' ($label) via focused window (osascript)"
     if [ -n "$proc" ]; then
       if [ "$action" = "deny" ]; then
         osascript -e "tell application \"System Events\" to tell process \"$proc\" to keystroke \"c\" using control down" 2>/dev/null

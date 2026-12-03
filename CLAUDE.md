@@ -29,12 +29,14 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   background watcher injects Enter (approve, option 1 preselected) / Esc (cancel) — into the
   hook's own `$TMUX_PANE` via `tmux send-keys` when inside tmux (pane-exact, works detached;
   same pattern as claude's tmux path, watcher-side because the daemon's keys are
-  claude-hardcoded), frontmost-app osascript otherwise (claude's bare-terminal path).
+  claude-hardcoded); in iTerm2, AppleScript `write text` into the prompt's own session by
+  `TERM_SESSION_ID`/tty (`iterm_send`: no focus, no Accessibility); elsewhere osascript into
+  the focused prompt window (`focus_or_refuse`). Untargetable = no injection + a phone notice.
   Response-only (`ADAPTER_RESPONSE_ONLY=1`); local-answer signal = session rollout JSONL
   growth. Registered by merging `~/.codex/hooks.json` (foreign hooks preserved; one-time
   `/hooks` trust review). Also a `Stop` entry (no matcher) for session-done alerts: gated on
   the rollout's last `task_started` age ≥ `HOOKLINE_DONE_MIN_SECS`, subagent/re-entrant stops
-  skipped; `go` / `do <text>` types the prompt into the composer (tmux `send-keys -l` or osascript).
+  skipped; `go` / `do <text>` types the prompt into the composer (tmux `send-keys -l`, iTerm2 `write text`, or osascript).
 - **grok adapter** (`hooks/adapters/grok.sh`) — Bash. Rides grok's claude-compatible
   `PreToolUse` hooks: `install.sh` merges a `hookline.json` entry into `~/.grok/hooks/`
   (global hooks are always trusted; foreign hooks preserved); `ask` forces grok's own
@@ -75,7 +77,8 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   `scripts/snooze-test.sh` — sandboxed `hookline snooze` window tests (no network);
   `scripts/install-test.sh` — sandboxed install/uninstall round-trip tests;
   `scripts/get-test.sh` — sandboxed get.sh one-line install tests (file:// tarball, no network);
-  `scripts/focus-test.sh` — sandboxed bare-terminal focus-targeting tests (dry-run, no osascript);
+  `scripts/focus-test.sh` — sandboxed bare-terminal focus/iTerm2-session targeting tests (dry-run, no osascript);
+  `scripts/inject-test.sh` — sandboxed keystroke-injection tests (fake tmux/osascript: submit delay, iTerm2 write path, no blind typing);
   `scripts/screen-test.sh` — sandboxed bare-terminal screen-capture tests (fake osascript/wezterm/tmux, no Accessibility);
   `scripts/release-smoke-test.sh` — sandboxed release smoke check tests).
   Install/uninstall honor `HOOKLINE_SANDBOX=1` (no launchctl/systemctl, no `/usr/local/bin`)
@@ -101,6 +104,7 @@ just hooks          # enable in-repo .githooks (pre-commit check-docs, pre-push 
 just install-test   # sandboxed install/uninstall round-trip tests (no launchd/systemd)
 just get-test       # sandboxed get.sh one-line install tests (fake HOME, no network, no init system)
 just focus-test     # sandboxed bare-terminal focus-targeting tests (dry-run, no osascript)
+just inject-test    # sandboxed keystroke-injection tests (submit delay, no blind typing)
 just screen-test    # sandboxed bare-terminal screen-capture tests (fake osascript/wezterm/tmux)
 just release-smoke-test # sandboxed release smoke check tests (fake gh, no network)
 just status         # config, daemon status, connectivity, recent log

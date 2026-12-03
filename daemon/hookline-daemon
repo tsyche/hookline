@@ -294,6 +294,9 @@ class Daemon:
         self.question_options = {}
         # req_ids of session-done prompts: accept "go" words and "do <text>"
         self.free_text = set()
+        # (title, decision, time) of the last phone answer, so a reply that
+        # arrives with nothing pending can say where the previous one went
+        self.last_resolved = None
         # disambiguation state for bare replies with 2+ prompts pending:
         # pick_req = prompt chosen by an earlier "1"/"2" reply; queued =
         # (text, low) waiting to apply once a prompt is picked
@@ -475,12 +478,27 @@ class Daemon:
         with self.lock:
             pend = list(self.pending)
         if not pend:
-            self.log.info(f"typed reply {text!r}: no pending prompt, ignoring")
+            self.log.info(f"typed reply {text!r}: no pending prompt, not delivered")
+            self._undelivered_notice(text)
             return
         if len(pend) > 1:
             self._disambiguate(text, low, pend)
             return
         self._apply_reply(pend[0], text, low)
+
+    def _undelivered_notice(self, text):
+        """A typed reply arrived with no prompt pending: say so instead of
+        dropping it silently, naming where the last answer went if recent."""
+        body = (f"'{text[:80]}' was not delivered: nothing is waiting for a "
+                "reply. Send it at the terminal.")
+        last = self.last_resolved
+        if last and time.time() - last[2] < 900:
+            title, decision, at = last
+            shown = decision[7:] if decision.startswith('answer|') else decision
+            body += (f"\n\nLast reply ({shown[:80]!r}, {int(time.time() - at)}s ago) "
+                     f"went to {title or 'a prompt'}.")
+        self.send_ntfy(load_config(), "hookline — reply not delivered", body,
+                       '', actions=[], force=True)
 
     def _apply_reply(self, req_id, text, low):
         """Apply a bare reply to one specific pending prompt (single-prompt
@@ -758,6 +776,8 @@ class Daemon:
         with self.lock:
             session = dict(self.sessions.get(session_id, {}))
         self.log.info(f"[{req_id[:16]}] phone: {decision}")
+        if decision != 'retry':
+            self.last_resolved = (session.get('notify_title', ''), decision, time.time())
 
         tmux_pane     = session.get('tmux_pane', '')
         tmux_socket   = session.get('tmux_socket', '')

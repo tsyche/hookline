@@ -192,7 +192,7 @@ Codex support rides codex's own `PermissionRequest` hook — merged into `~/.cod
 1. **Trust it once.** Open codex, run `/hooks`, and review the hookline entry. Codex silently skips untrusted hooks until you do; `hookline doctor` and `hookline status` both report registered/trusted state.
 2. **An approval must actually fire.** hookline only sees requests codex chooses to ask about — that depends on your codex `approval_policy` and sandbox settings. If codex auto-approves or auto-denies by itself, no prompt reaches the hook and no phone notification is sent.
 3. **Scope is `Bash`, `apply_patch`, and MCP tools (`mcp__*`).** MCP approvals go through the same decline → menu → phone-answer flow.
-4. **The hook declines first, then injects keys.** An empty decision hands the request back to codex's own approval menu (so the terminal looks completely normal); when the phone answers, the watcher sends Enter (approve) or Esc (cancel) into the tmux pane that owns the prompt — or the frontmost window outside tmux.
+4. **The hook declines first, then injects keys.** An empty decision hands the request back to codex's own approval menu (so the terminal looks completely normal); when the phone answers, the watcher sends Enter (approve) or Esc (cancel) into the tmux pane that owns the prompt — or, outside tmux, the prompt's own focused window (see [Terminal support](#terminal-support)).
 
 ### Grok
 
@@ -232,7 +232,7 @@ HOOKLINE_DONE_MIN_SECS=60              # min turn length before a done alert (co
 
 ### Session-done alerts (opencode, codex)
 
-When an opencode turn runs longer than `HOOKLINE_DONE_MIN_SECS` and goes idle, the plugin sends the agent's final message to your phone (same grace period and away detection as prompts, so nothing fires if you answer at the terminal). Reply `go` (or tap **Continue**) to send "continue with the next step you would suggest", or `do <instruction>` to send your own prompt. Subagent sessions are skipped. Codex uses its `Stop` hook (registered by `just install`; re-review it once in `/hooks`) and types the reply into the codex prompt via tmux or the frontmost app. Claude: not planned (the mobile app covers it).
+When an opencode turn runs longer than `HOOKLINE_DONE_MIN_SECS` and goes idle, the plugin sends the agent's final message to your phone (same grace period and away detection as prompts, so nothing fires if you answer at the terminal). Reply `go` (or tap **Continue**) to send "continue with the next step you would suggest", or `do <instruction>` to send your own prompt. Subagent sessions are skipped. Codex uses its `Stop` hook (registered by `just install`; re-review it once in `/hooks`) and types the reply into the codex prompt via tmux or the prompt's own focused window, pressing Enter a second after the text (codex treats a fast burst + Enter as a paste and would insert a newline instead of sending). Outside tmux, curly quotes, dashes and accents are sent as plain ASCII, and emoji are dropped (your phone is told what was sent). A typed reply that arrives when nothing is waiting gets a "reply not delivered" notice. Claude: not planned (the mobile app covers it).
 
 Changes take effect immediately — no reinstall needed. `hookline setup` walks through
 all of it (transport, topic, subscription QR, tmux check, live test) without editing
@@ -277,6 +277,7 @@ just snooze-test    # sandboxed `hookline snooze` window tests (fake HOME, no ne
 just install-test   # sandboxed install/uninstall round-trip tests
 just get-test       # sandboxed get.sh one-line install tests (file:// tarball)
 just focus-test     # sandboxed bare-terminal focus-targeting tests (dry-run)
+just inject-test    # sandboxed keystroke-injection tests (submit delay, no blind typing)
 just release-smoke-test # sandboxed release smoke check tests (fake gh, no network)
 bash scripts/test.sh
 ```
@@ -310,19 +311,21 @@ the CLI, and installed files. Optionally removes config and logs.
 | Terminal | Method | Notes |
 |----------|--------|-------|
 | tmux | `tmux send-keys` | Focus-independent; works with any terminal inside tmux |
-| iTerm2 | AppleScript (session-targeted) | Selects the prompt's own window/tab by `TERM_SESSION_ID` before the keystroke, so multiple open sessions don't cross wires |
-| Terminal.app | AppleScript | Window index only — targets the frontmost window (fragile with several sessions) |
+| iTerm2 | AppleScript `write text` (session-targeted) | Writes straight into the prompt's own session by `TERM_SESSION_ID` (tty fallback): no focus change, no Accessibility, works in background tabs and split panes, exact text |
+| Terminal.app | AppleScript (tty-targeted) | Selects the tab whose tty matches the prompt's session before the keystroke |
 | WezTerm | AppleScript (pane-targeted) | `wezterm cli activate-pane --pane-id` focuses the prompt's pane first, then the keystroke lands |
-| Other | AppleScript (frontmost) | Targets whichever app is in focus |
+| Other | None (refused) | No way to target the prompt's window, so nothing is typed; the phone gets a "Reply not delivered" notice. Use tmux |
 | OpenCode TUI | Reply API (no injection) | The plugin answers the prompt in-process; no terminal focus or Accessibility needed |
 | Codex TUI | `tmux send-keys` (own pane) / AppleScript | `PermissionRequest` declines → codex's own approval menu shows; phone answer injects Enter (approve) / Esc (cancel) into the pane that owns the prompt |
 | Grok TUI | `tmux send-keys` (own pane) / AppleScript | `ask` forces grok's permission card; the phone answer types the allow-once row's digit (parsed off the screen — Enter would hit grok's always-approve preselect) or Ctrl+C to deny |
 
-When the phone answers a prompt in a bare terminal, hookline first focuses the exact session that asked (iTerm2 by session id, WezTerm by pane id) so keystrokes never land in a neighboring window; Terminal.app and unknown terminals keep the previous frontmost behavior. tmux needs none of this — `send-keys` targets the pane directly.
+When the phone answers a prompt in a bare terminal, hookline targets the exact session that asked: iTerm2 gets the reply written into that session (by session id, or tty), with no focus change. Terminal.app (by tty) and WezTerm (by pane id) are focused first so keystrokes never land in a neighboring window. If that session can't be found, or the terminal is unknown, nothing is typed — a late reply would otherwise land in whatever app is frontmost (another agent's session, a chat box) — and the phone gets a "Reply not delivered" notice. tmux needs none of this — `send-keys` targets the pane directly.
+
+**Recommended: iTerm2 or tmux.** Both deliver replies pane-exact without stealing focus. In Terminal.app or WezTerm, replies steal focus for a moment and need Accessibility; run Codex and Grok inside tmux there.
 
 On Linux, tmux `send-keys` is the injection path that works today; bare-terminal keystroke injection (`xdotool`/`ydotool`) is planned (ROADMAP Phase 8 Tier 2).
 
-For the AppleScript terminals, keystroke injection is performed by the hook process (a child of your terminal), so macOS Accessibility permission is only needed for the terminal app itself — never for a background process. tmux injection uses `tmux send-keys` (run by the daemon) and needs no Accessibility permission at all.
+For Terminal.app and WezTerm, keystroke injection is performed by the hook process (a child of your terminal), so macOS Accessibility permission is only needed for the terminal app itself — never for a background process. tmux injection uses `tmux send-keys` (run by the daemon) and needs no Accessibility permission at all.
 
 ## Security
 

@@ -14,6 +14,11 @@ Notable changes per release. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- iTerm2 replies no longer steal focus. Instead of focusing the window and sending System Events keystrokes, the claude, codex and grok adapters write the reply straight into the prompt's own session (AppleScript `write text`, by `TERM_SESSION_ID` or tty). It works in background tabs and split panes, needs no Accessibility, and keeps text exact (no ASCII folding).
+- Codex session-done replies (`go` / `do <text>`) were typed into the composer but never sent: codex treats a fast keystroke burst as a paste and turns the Enter that follows into a newline. Enter now goes out a second after the text (tmux and osascript paths).
+- Bare-terminal replies no longer type into whatever app is frontmost. A late phone reply used to land in another agent's session (or any focused app) when the prompt's window wasn't targetable; now every adapter (claude, codex, grok) focuses the prompt's own session first or injects nothing and pushes a "Reply not delivered" notice. Terminal.app is now targeted by tty, iTerm2 falls back to tty when `TERM_SESSION_ID` is missing, and an iTerm2 session that's gone counts as a failed focus (the script's `false` used to pass as success). New `inject-test` gate.
+- Typed replies with nothing pending were dropped silently (e.g. `do the rest` sent right after tapping Continue). The daemon now pushes a "reply not delivered" notice, naming where the last answer went if it was in the last 15 minutes.
+- Codex `do <text>` replies typed via osascript (outside tmux) garbled curly quotes, long dashes and accents. The text is folded to ASCII first; if emoji or non-Latin characters had to be dropped, the phone gets a notice with exactly what was sent. tmux keeps the text exact.
 - `.githooks/pre-commit` builds the committed `CLAUDE.md` from the **staged** `AGENTS.md`. It used to copy and stage the on-disk file, which could commit unstaged edits or an untracked `AGENTS.md`. On-disk edits unique to `CLAUDE.md` are no longer overwritten. New `pre-commit-test` gate.
 
 ## [1.8.0] - 2026-09-30

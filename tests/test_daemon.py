@@ -493,6 +493,30 @@ class TestTypedReply(unittest.TestCase):
         self.assertEqual(self.handled, [])
         self.assertIn("go, or do <instruction>", self.sent[0][1])
 
+    def test_reply_with_nothing_pending_gets_notice(self):
+        # used to be dropped silently ("no pending prompt, ignoring")
+        self.d.handle_typed_reply("do the rest")
+        self.assertEqual(len(self.sent), 1)
+        title, body, _, actions = self.sent[0]
+        self.assertIn("not delivered", title)
+        self.assertIn("'do the rest'", body)
+        self.assertIn("nothing is waiting", body)
+        self.assertEqual(actions, [])
+        self.assertTrue(self.sent_force[0])
+
+    def test_notice_names_recent_reply_target(self):
+        # typed right after tapping Continue: say where that tap went
+        self.d.sessions["s1"] = {"notify_title": "[codex · resu-me] Done",
+                                 "response_file": ""}
+        self.d.pending["r1"] = "s1"
+        self.d.question_options["r1"] = ["Continue"]
+        with mock.patch.object(self.d, "_write_response"):
+            self.d.handle_response("r1", "answer|Continue")
+        self.d.handle_typed_reply("do the rest")
+        body = self.sent[0][1]
+        self.assertIn("[codex · resu-me] Done", body)
+        self.assertIn("Continue", body)
+
     def test_do_text_ignored_without_done_prompt(self):
         with self.arm():
             self.d.handle_typed_reply("do something")

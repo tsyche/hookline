@@ -126,15 +126,26 @@ adapter_inject() {
     WezTerm)        proc="WezTerm" ;;
   esac
   log "background: injecting '$action' ($label) via ${TERM_PROGRAM:-frontmost}"
+  local idx=1
   if [ "$action" = "answer" ]; then
-    local idx
     idx=$(echo "${ADAPTER_OPTIONS:-[]}" | jq -r --arg l "$label" \
       'index($l) // -1 | . + 1' 2>/dev/null)
     if [ -z "$idx" ] || [ "$idx" -le 0 ] 2>/dev/null; then
       log "background: answer label '$label' not in option list, ignoring"
       return 0
     fi
-    focus_prompt_window || true
+  fi
+  # iTerm2: write into the prompt's own session, no focus or System Events.
+  if [ "$proc" = "iTerm2" ]; then
+    if [ "$action" = "deny" ]; then
+      iterm_or_refuse Escape
+    else
+      iterm_or_refuse "$idx" Enter
+    fi
+    return 0
+  fi
+  if [ "$action" = "answer" ]; then
+    focus_or_refuse || return 0
     if [ -n "$proc" ]; then
       osascript \
         -e "tell application \"System Events\" to tell process \"$proc\" to keystroke \"$idx\"" \
@@ -147,14 +158,14 @@ adapter_inject() {
         2>/dev/null
     fi
   elif [ "$action" = "deny" ]; then
-    focus_prompt_window || true
+    focus_or_refuse || return 0
     if [ -n "$proc" ]; then
       osascript -e "tell application \"System Events\" to tell process \"$proc\" to key code 53" 2>/dev/null
     else
       osascript -e "tell application \"System Events\" to key code 53" 2>/dev/null
     fi
   else
-    focus_prompt_window || true
+    focus_or_refuse || return 0
     if [ -n "$proc" ]; then
       osascript \
         -e "tell application \"System Events\" to tell process \"$proc\" to keystroke \"1\"" \
