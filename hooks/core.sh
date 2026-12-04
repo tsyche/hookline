@@ -239,6 +239,15 @@ prompt_tty() {
   done
 }
 
+# Resolve the prompt's tty while the hook still runs in the foreground and
+# export it for the background watcher: once the hook exits, the watcher is
+# reparented to launchd (PPID 1) and its own ancestor walk finds nothing.
+capture_prompt_tty() {
+  [ -n "${HOOKLINE_PROMPT_TTY+set}" ] && return 0
+  HOOKLINE_PROMPT_TTY=$(prompt_tty)
+  export HOOKLINE_PROMPT_TTY
+}
+
 # Focus the session that owns the pending prompt, run right before keystroke
 # injection in a bare terminal. System Events keystrokes land in whatever is
 # frontmost, so this selects the prompt's own window/tab first: Terminal.app by
@@ -323,7 +332,10 @@ iterm_send() {
     printf '\n'
     return 0
   fi
-  [ "$(osascript - "$prop" "$want" "${args[@]}" 2>/dev/null <<'APPLESCRIPT'
+  # stderr is kept for the log: a TCC/Automation denial (-1743) or a missing
+  # session is otherwise indistinguishable.
+  local res
+  res=$(osascript - "$prop" "$want" "${args[@]}" 2>&1 <<'APPLESCRIPT'
 on run argv
   set {prop, want} to {item 1 of argv, item 2 of argv}
   tell application "iTerm2"
@@ -353,7 +365,10 @@ on run argv
   return false
 end run
 APPLESCRIPT
-)" = "true" ]
+)
+  [ "$res" = "true" ] && return 0
+  log "iterm_send: no write ($prop $want): ${res:-empty}"
+  return 1
 }
 
 # Fold text to ASCII for System Events keystroke, which mangles non-ASCII
@@ -447,10 +462,11 @@ core_main() {
 
   REQ_ID="$(date +%s)-$$"
   PARENT_TTY=$(ps -o tty= -p $PPID 2>/dev/null | tr -d ' ')
+  capture_prompt_tty
 
   log "=== PreToolUse hook fired ==="
   log "cwd: $CWD | project: $PROJECT | tmux_session: ${TMUX_SESSION:-none} | label: $SESSION_LABEL"
-  log "tool: $TOOL_NAME | parent_tty: $PARENT_TTY"
+  log "tool: $TOOL_NAME | parent_tty: $PARENT_TTY | prompt_tty: ${HOOKLINE_PROMPT_TTY:-none} | iterm_session: ${TERM_SESSION_ID:-none}"
   log "transcript_path: $TRANSCRIPT_PATH"
   log "session_id: $SESSION_ID"
 

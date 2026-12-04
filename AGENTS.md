@@ -32,6 +32,10 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   claude-hardcoded); in iTerm2, AppleScript `write text` into the prompt's own session by
   `TERM_SESSION_ID`/tty (`iterm_send`: no focus, no Accessibility); elsewhere osascript into
   the focused prompt window (`focus_or_refuse`). Untargetable = no injection + a phone notice.
+  codex ≥0.173 runs hooks from its app-server daemon (no tty ancestry, env frozen at daemon
+  start): `codex_resolve_terminal` then drops inherited `TERM_SESSION_ID`/`TMUX_PANE`/
+  `TERM_PROGRAM` and re-derives them from the codex TUI whose cwd matches the payload
+  (ambiguous or none = untargetable).
   Response-only (`ADAPTER_RESPONSE_ONLY=1`); local-answer signal = session rollout JSONL
   growth. Registered by merging `~/.codex/hooks.json` (foreign hooks preserved; one-time
   `/hooks` trust review). Also a `Stop` entry (no matcher) for session-done alerts: gated on

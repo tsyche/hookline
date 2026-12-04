@@ -38,9 +38,56 @@ adapter_normalize() {
     TRANSCRIPT_PATH=$(ls -t "${HOME}"/.codex/sessions/*/*/*/*.jsonl 2>/dev/null | head -1)
   fi
   SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
+  codex_resolve_terminal
   if [ "$(echo "$INPUT" | jq -r '.hook_event_name // empty')" = "Stop" ]; then
     codex_normalize_stop
   fi
+}
+
+# codex ≥0.173 runs hooks from its persistent app-server daemon: no tty
+# ancestry, and TERM_SESSION_ID / TMUX_PANE / TERM_PROGRAM are the daemon's,
+# frozen when it started — possibly another tab or pane. Never trust them
+# then: find the codex TUI whose cwd matches the payload, take its tty, and
+# re-derive the target from that (tmux pane by pane_tty, iTerm2/Terminal.app
+# by tty). Zero or several candidate ttys = untargetable → injection refuses.
+codex_resolve_terminal() {
+  [ -n "$(prompt_tty)" ] && return 0
+  unset TERM_SESSION_ID TMUX TMUX_PANE WEZTERM_PANE
+  TERM_PROGRAM=unknown
+  local pid tty comm cwd ttys="" tui_pid="" n pane app
+  while read -r pid tty comm; do
+    [ "${comm##*/}" = codex ] && [ -n "$tty" ] && [ "$tty" != "??" ] || continue
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    [ -n "$CWD" ] && [ "$cwd" = "$CWD" ] || continue
+    case " $ttys " in *" $tty "*) ;; *) ttys="${ttys:+$ttys }$tty"; tui_pid=$pid ;; esac
+  done < <(ps -axo pid=,tty=,comm= 2>/dev/null)
+  n=$(printf '%s' "$ttys" | wc -w | tr -d ' ')
+  if [ "$n" != 1 ]; then
+    HOOKLINE_PROMPT_TTY=""
+    export HOOKLINE_PROMPT_TTY TERM_PROGRAM
+    log "codex: daemon-run hook, $n codex TUI ttys match cwd '$CWD' — untargetable"
+    return 0
+  fi
+  HOOKLINE_PROMPT_TTY="/dev/$ttys"
+  pane=$(tmux list-panes -a -F '#{pane_tty} #{pane_id}' 2>/dev/null \
+    | awk -v t="$HOOKLINE_PROMPT_TTY" '$1 == t { print $2; exit }')
+  if [ -n "$pane" ]; then
+    TMUX_PANE=$pane
+    export TMUX_PANE
+  else
+    pid=$tui_pid
+    for _ in 1 2 3 4 5 6 7 8; do
+      pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+      [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || break
+      app=$(ps -o comm= -p "$pid" 2>/dev/null)
+      case "${app##*/}" in
+        iTerm2|iTermServer*) TERM_PROGRAM=iTerm.app; break ;;
+        Terminal)            TERM_PROGRAM=Apple_Terminal; break ;;
+      esac
+    done
+  fi
+  export HOOKLINE_PROMPT_TTY TERM_PROGRAM
+  log "codex: daemon-run hook, TUI pid $tui_pid tty $HOOKLINE_PROMPT_TTY → ${TMUX_PANE:+tmux $TMUX_PANE}${TMUX_PANE:-$TERM_PROGRAM}"
 }
 
 # Stop event = a turn finished (session-done alert). Exits silently (stdout
