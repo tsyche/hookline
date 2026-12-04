@@ -11,7 +11,8 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
 - **Hook** (`hooks/hookline.sh` entry → `hooks/core.sh` + a provider adapter in `hooks/adapters/`) —
   Bash. Entry resolves the provider (`hookline.sh [provider]`, default `claude`, the local
   custom provider rides the claude adapter), gates on `HOOKLINE_PROVIDERS`, then core runs grace period,
-  safe-prefix allowlist, and daemon handoff; the adapter translates payload, decision JSON,
+  safe-prefix allowlist (skipped when a Claude-settings `permissions.ask` rule matches —
+  ask beats allow, `settings_bash_match`), and daemon handoff; the adapter translates payload, decision JSON,
   allowlist source, progress signal, and keystroke injection.
 - **opencode plugin** (`hooks/plugins/hookline.js` → `~/.config/opencode/plugins/hookline.js`) —
   Node. Sees `permission.asked` and `question.asked`/`question.v2.asked`, spawns

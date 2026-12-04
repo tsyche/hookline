@@ -44,6 +44,10 @@ CFG
     allowlist)
       printf '%s\n' '{"permissions":{"allow":["Bash(safe*)"]}}' > "$h/.claude/settings.json"
       ;;
+    allow-ask)
+      # Bash(*) allows everything, but ask rules win (Claude's precedence)
+      printf '%s\n' '{"permissions":{"allow":["Bash(*)"],"ask":["Bash(git push*)","Bash(find*)"]}}' > "$h/.claude/settings.json"
+      ;;
     providers:*)
       printf 'HOOKLINE_PROVIDERS="%s"\n' "${setup#providers:}" >> "$h/.config/hookline/config"
       ;;
@@ -70,7 +74,7 @@ CFG
   esac
 }
 
-# run_case <name> <provider> <expected-stdout> <input-json> [setup: allowlist|disabled|providers:<list>|noconfig]
+# run_case <name> <provider> <expected-stdout> <input-json> [setup: allowlist|allow-ask|disabled|providers:<list>|noconfig]
 run_case() {
   local name="$1" provider="$2" expected="$3" input="$4" setup="${5:-}"
   local h out rc
@@ -250,6 +254,16 @@ run_case "bash-safe-prefix" claude "$DEFER" \
 
 run_case "bash-allowlisted" claude "$DEFER" \
   "$(payload Bash '{"command":"safe --flag"}')" allowlist
+
+# An ask rule beats Bash(*): no silent defer, so the phone hears about it.
+run_case "bash-allow-ask-rule-asks" claude "$ASK" \
+  "$(payload Bash '{"command":"git push origin main"}')" allow-ask
+
+run_case "bash-allow-ask-rule-beats-safe-prefix" claude "$ASK" \
+  "$(payload Bash '{"command":"find / -delete"}')" allow-ask
+
+run_case "bash-allow-no-ask-match-defers" claude "$DEFER" \
+  "$(payload Bash '{"command":"make build"}')" allow-ask
 
 run_case "askuserquestion-defers" claude "$DEFER" \
   "$(payload AskUserQuestion '{"questions":[{"question":"pick?"}]}')"
@@ -590,6 +604,9 @@ run_case "grok-bash-ask" grok "$ASK" "$GRK_BASH"
 run_case "grok-safe-prefix" grok "$DEFER" "$GRK_SAFE"
 
 run_case "grok-allowlisted" grok "$DEFER" "$GRK_ALLOWLISTED" allowlist
+
+run_case "grok-allow-ask-rule-asks" grok "$ASK" \
+  '{"tool_name":"run_terminal_command","tool_input":{"command":"git push origin main"},"cwd":"/tmp","session_id":"golden-grk","transcript_path":"/dev/null"}' allow-ask
 
 run_case "grok-write-ask" grok "$ASK" "$GRK_WRITE"
 

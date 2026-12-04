@@ -299,6 +299,33 @@ end tell"
   [ "$(osascript -e "$script" 2>/dev/null)" = "true" ]
 }
 
+# First Bash(...) rule in permissions.<list> (allow|ask) of the claude settings
+# files ($SETTINGS_GLOBAL, $SETTINGS_LOCAL — set by adapters that read them)
+# matching <cmd>: "pat*" is a prefix match, anything else exact. Echoes
+# "Bash(pat) in <file>"; returns 1 when nothing matches.
+settings_bash_match() {
+  local list="$1" cmd="$2" f pattern
+  for f in "${SETTINGS_GLOBAL:-}" "${SETTINGS_LOCAL:-}"; do
+    [ -n "$f" ] && [ -f "$f" ] || continue
+    while IFS= read -r pattern; do
+      [ -z "$pattern" ] && continue
+      if [[ "$pattern" == *\* && "$cmd" == "${pattern%\*}"* ]] || [ "$cmd" = "$pattern" ]; then
+        printf 'Bash(%s) in %s' "$pattern" "$f"
+        return 0
+      fi
+    done < <(jq -r --arg l "$list" '.permissions[$l][]? | select(startswith("Bash(")) | sub("Bash\\("; "") | sub("\\)$"; "")' "$f" 2>/dev/null)
+  done
+  return 1
+}
+
+# adapter_allowlist for adapters that read the claude settings files.
+settings_allowlist() {
+  local hit
+  hit=$(settings_bash_match allow "$1") || return 1
+  log "matches allowlist pattern $hit → defer silently"
+  adapter_emit_decision defer
+}
+
 # Directory holding core.sh and its data files (repo hooks/ or the installed
 # ~/.local/share/hookline/hooks/).
 HOOKLINE_HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -534,16 +561,22 @@ core_main() {
   if [ -n "$cmd" ]; then
     log "extracted bash command: $cmd"
 
-    for prefix in "${SAFE_PREFIXES[@]}"; do
-      if [[ "$cmd" == "$prefix"* ]]; then
-        log "matches safe prefix: $prefix → defer silently"
-        adapter_emit_decision defer
+    # An ask rule beats allow (Claude's precedence; grok loads the same
+    # rules): the agent will show its card, so the phone must hear about it.
+    if ask_rule=$(settings_bash_match ask "$cmd"); then
+      log "matches ask rule $ask_rule → no silent defer, phone flow"
+    else
+      for prefix in "${SAFE_PREFIXES[@]}"; do
+        if [[ "$cmd" == "$prefix"* ]]; then
+          log "matches safe prefix: $prefix → defer silently"
+          adapter_emit_decision defer
+          exit 0
+        fi
+      done
+
+      if adapter_allowlist "$cmd"; then
         exit 0
       fi
-    done
-
-    if adapter_allowlist "$cmd"; then
-      exit 0
     fi
   fi
 
