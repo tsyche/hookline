@@ -299,42 +299,69 @@ end tell"
   [ "$(osascript -e "$script" 2>/dev/null)" = "true" ]
 }
 
-# AppleScript for iterm_send, kept separate so the gates can compile it
-# (osacompile): dry-run tests never run osascript, and an AppleScript syntax
-# error — `prop` is a reserved word — silently broke every iTerm2 write.
+# Directory holding core.sh and its data files (repo hooks/ or the installed
+# ~/.local/share/hookline/hooks/).
+HOOKLINE_HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# AppleScript shared by iterm_send/iterm_read and the daemon's fallback
+# (hooks/iterm.applescript, argv: matchBy target parts…; parts Y = Enter,
+# N:<text> = literal write, R = return the session's contents). The gates
+# compile it (osacompile): dry-run tests never run osascript, and an
+# AppleScript syntax error — `prop` is a reserved word — once silently broke
+# every iTerm2 write.
 iterm_applescript() {
-  cat <<'APPLESCRIPT'
-on run argv
-  set {matchBy, target} to {item 1 of argv, item 2 of argv}
-  tell application "iTerm2"
-    repeat with w in windows
-      repeat with t in tabs of w
-        repeat with s in sessions of t
-          if matchBy is "id" then
-            set hit to ((id of s) as string) is target
-          else
-            set hit to (tty of s) is target
-          end if
-          if hit then
-            repeat with i from 3 to count of argv
-              set p to item i of argv
-              if p is "R" then
-                return contents of s
-              else if p is "Y" then
-                tell s to write text "" newline yes
-              else if (length of p) > 2 then
-                tell s to write text (text 3 thru -1 of p) newline no
-              end if
-            end repeat
-            return true
-          end if
-        end repeat
-      end repeat
-    end repeat
-  end tell
-  return false
-end run
-APPLESCRIPT
+  cat "$HOOKLINE_HOOKS_DIR/iterm.applescript"
+}
+
+# Run the iTerm2 script: locally first, then through the daemon when local
+# osascript fails outright — an agent sandbox (grok's Seatbelt profile) blocks
+# Apple Events from the hook (-600 "Application isn't running"); the daemon
+# runs under launchd outside it. Prints the script's result ("true"/"false"
+# or the session contents); returns 1 when it couldn't run anywhere.
+iterm_osascript() {
+  local res
+  if res=$(iterm_applescript | osascript - "$@" 2>&1); then
+    printf '%s' "$res"
+    return 0
+  fi
+  log "iterm: local osascript failed (${res:-empty}), asking the daemon"
+  daemon_iterm "$@"
+}
+
+# Ask the daemon to run hooks/iterm.applescript (msg type "iterm"). The daemon
+# only acts for SESSION_ID's just-delivered phone reply (it refuses anything
+# else, so a sandboxed agent can't use it to type into other tabs). Prints the
+# script's result; returns 1 on a refusal, a daemon error or no daemon.
+daemon_iterm() {
+  [ -S "$DAEMON_SOCK" ] || return 1
+  "$PYBIN" - "$DAEMON_SOCK" "${SESSION_ID:-}" "$@" <<'PY' 2>>"${LOG_FILE:-/dev/null}"
+import json, socket, sys
+sock, session_id, match_by, target = sys.argv[1:5]
+parts = sys.argv[5:]
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(20)
+try:
+    s.connect(sock)
+    s.sendall(json.dumps({'type': 'iterm', 'session_id': session_id, 'match_by': match_by,
+                          'target': target, 'parts': parts}).encode())
+    s.shutdown(socket.SHUT_WR)
+    data = b''
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    reply = json.loads(data.decode())
+except Exception as e:
+    sys.stderr.write(f"daemon_iterm: {e}\n")
+    sys.exit(1)
+finally:
+    s.close()
+if not reply.get('ok'):
+    sys.stderr.write(f"daemon_iterm: {reply.get('error', 'failed')}\n")
+    sys.exit(1)
+sys.stdout.write(reply.get('out', ''))
+PY
 }
 
 # The prompt's iTerm2 session: sets prop/want (caller-local) to "id" and the
@@ -361,7 +388,7 @@ iterm_read() {
     printf 'iterm_read %s %s\n' "$prop" "$want"
     return 0
   fi
-  if ! res=$(iterm_applescript | osascript - "$prop" "$want" R 2>&1) || [ "$res" = "false" ]; then
+  if ! res=$(iterm_osascript "$prop" "$want" R) || [ "$res" = "false" ]; then
     log "iterm_read: no read ($prop $want): ${res:-empty}"
     return 0
   fi
@@ -394,10 +421,8 @@ iterm_send() {
     printf '\n'
     return 0
   fi
-  # stderr is kept for the log: a TCC/Automation denial (-1743) or a missing
-  # session is otherwise indistinguishable.
   local res
-  res=$(iterm_applescript | osascript - "$prop" "$want" "${args[@]}" 2>&1)
+  res=$(iterm_osascript "$prop" "$want" "${args[@]}")
   [ "$res" = "true" ] && return 0
   log "iterm_send: no write ($prop $want): ${res:-empty}"
   return 1

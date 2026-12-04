@@ -52,7 +52,11 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   parse miss = no injection), deny = Ctrl+C (Esc parks focus), question answer = option
   digit (auto-advances, auto-submits); outside tmux the screenshot is the prompt's own
   session (iTerm2 by id/tty, Terminal.app by tty, WezTerm by `WEZTERM_PANE`), never the
-  focused one. Matcher = anchored grok-native names (`run_terminal_command`|`write`|
+  focused one. grok's sandbox blocks Apple Events (osascript -600), so iTerm2 reads/writes
+  fall back to the daemon (`iterm_osascript` → msg type `iterm`, runs the installed
+  `hooks/iterm.applescript`); the daemon only acts within 60s of a reply it delivered to
+  that session (≤2 writes, text = one key or the reply's own text) — never widen this, it
+  is what stops sandboxed code typing into other tabs. Matcher = anchored grok-native names (`run_terminal_command`|`write`|
   `search_replace`|`ask_user_question` + claude aliases). Local-answer signal = raw
   `updates.jsonl` line count.
 - **Daemon** (`daemon/hookline-daemon`) — Python (stdlib only), managed by launchd

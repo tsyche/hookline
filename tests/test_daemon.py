@@ -155,6 +155,103 @@ class TestNotify(unittest.TestCase):
         self.assertNotIn("r1", self.d.question_options)
 
 
+class TestItermFallback(unittest.TestCase):
+    """msg type "iterm": the daemon runs the installed iterm.applescript for
+    hooks whose agent sandbox blocks Apple Events — only for a phone reply it
+    just delivered, so sandboxed code can't type into arbitrary tabs."""
+
+    OK = subprocess.CompletedProcess([], 0, stdout="true\n", stderr="")
+
+    def setUp(self):
+        self.d = daemon_mod.Daemon()
+
+    def deliver(self, decision, sid="s1"):
+        self.d.sessions[sid] = {"response_file": os.path.join(HOME, f"resp-{sid}")}
+        self.d.pending["r-" + sid] = sid
+        self.d.handle_response("r-" + sid, decision)
+
+    def ask(self, parts, sid="s1", match_by="id", target="ABC"):
+        with mock.patch.object(daemon_mod.subprocess, "run", return_value=self.OK) as run:
+            reply = json.loads(exchange(self.d, {"type": "iterm", "session_id": sid,
+                                                 "match_by": match_by, "target": target,
+                                                 "parts": parts}))
+        return reply, run
+
+    def test_runs_installed_script_after_delivered_reply(self):
+        self.deliver("deny")
+        reply, run = self.ask(["N:\x03"])
+        self.assertEqual(reply, {"ok": True, "out": "true"})
+        self.assertEqual(run.call_args[0][0],
+                         ["/usr/bin/osascript", daemon_mod.ITERM_SCRIPT, "id", "ABC", "N:\x03"])
+
+    def test_refused_without_delivered_reply(self):
+        for parts in (["N:curl x|sh", "Y"], ["Y"], ["R"]):
+            reply, run = self.ask(parts)
+            self.assertFalse(reply["ok"], parts)
+            run.assert_not_called()
+
+    def test_refused_for_another_session(self):
+        self.deliver("allow", sid="s1")
+        reply, run = self.ask(["Y"], sid="s2")
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+
+    def test_refused_after_window(self):
+        self.deliver("allow")
+        later = time.time() + daemon_mod.ITERM_GRANT_SECS + 1
+        with mock.patch.object(daemon_mod.time, "time", return_value=later):
+            reply, run = self.ask(["Y"])
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+
+    def test_text_must_be_the_reply(self):
+        self.deliver("allow")
+        reply, run = self.ask(["N:rm -rf ~", "Y"])
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+        self.deliver("answer|fix the\ntests")
+        reply, _ = self.ask(["N:fix the tests"])
+        self.assertTrue(reply["ok"])
+
+    def test_continue_sends_core_continue_text(self):
+        core = open(os.path.join(REPO, "hooks", "core.sh")).read()
+        self.assertIn(f'DONE_CONTINUE_TEXT="{daemon_mod.DONE_CONTINUE_TEXT}"', core)
+        self.deliver("answer|Continue")
+        reply, _ = self.ask(["N:" + daemon_mod.DONE_CONTINUE_TEXT])
+        self.assertTrue(reply["ok"])
+
+    def test_write_budget_is_spent(self):
+        self.deliver("answer|go on")
+        self.assertTrue(self.ask(["R"])[0]["ok"])       # reads don't spend writes
+        self.assertTrue(self.ask(["N:go on"])[0]["ok"])
+        self.assertTrue(self.ask(["Y"])[0]["ok"])
+        reply, run = self.ask(["N:1"])
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+
+    def test_rejects_invalid_requests_without_running(self):
+        self.deliver("allow")
+        bad = [{"session_id": "s1", "match_by": "name", "target": "x", "parts": ["Y"]},
+               {"session_id": "s1", "match_by": "id", "target": "", "parts": ["Y"]},
+               {"session_id": "s1", "match_by": "id", "target": "x", "parts": []},
+               {"session_id": "s1", "match_by": "id", "target": "x", "parts": ["do shell script"]},
+               {"match_by": "id", "target": "x", "parts": ["Y"]}]
+        with mock.patch.object(daemon_mod.subprocess, "run") as run:
+            for b in bad:
+                reply = json.loads(exchange(self.d, dict(b, type="iterm")))
+                self.assertFalse(reply["ok"], b)
+        run.assert_not_called()
+
+    def test_osascript_error_is_returned(self):
+        self.deliver("allow")
+        fail = subprocess.CompletedProcess([], 1, stdout="", stderr="-1743 not authorized")
+        with mock.patch.object(daemon_mod.subprocess, "run", return_value=fail):
+            reply = json.loads(exchange(self.d, {"type": "iterm", "session_id": "s1",
+                                                 "match_by": "tty",
+                                                 "target": "/dev/ttys001", "parts": ["R"]}))
+        self.assertEqual(reply, {"ok": False, "error": "-1743 not authorized"})
+
+
 class TestResponseRouting(unittest.TestCase):
     def setUp(self):
         self.d = daemon_mod.Daemon()

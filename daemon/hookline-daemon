@@ -30,6 +30,19 @@ THROTTLE_PATH = os.path.expanduser("~/.local/share/hookline/ntfy-throttle")
 SNOOZE_PATH   = os.path.expanduser("~/.local/share/hookline/snooze")
 HEARTBEAT_PATH     = os.path.expanduser("~/.local/share/hookline/heartbeat")
 SSE_HEARTBEAT_PATH = os.path.expanduser("~/.local/share/hookline/sse-heartbeat")
+# Installed copy of hooks/iterm.applescript — the daemon runs it for hooks
+# whose agent sandbox blocks Apple Events (msg type "iterm").
+ITERM_SCRIPT       = os.path.expanduser("~/.local/share/hookline/hooks/iterm.applescript")
+# The fallback acts only for a phone reply this daemon just delivered: within
+# ITERM_GRANT_SECS, at most ITERM_GRANT_WRITES write requests (codex: text,
+# then Enter), and written text is one key or the reply's own text. Without
+# this, anything inside the agent sandbox could reach the socket and type
+# commands into any iTerm2 tab.
+ITERM_GRANT_SECS   = 60
+ITERM_GRANT_WRITES = 2
+ITERM_GRANT_READS  = 3
+# Mirrors core.sh DONE_CONTINUE_TEXT ('go' / Continue on a session-done alert).
+DONE_CONTINUE_TEXT = "Continue with the next step you would suggest (check ROADMAP.md if unsure)."
 
 # Bounds a silently-dead SSE stream: a read that never returns raises at this
 # timeout and forces a reconnect (which re-touches the SSE heartbeat). Healthy
@@ -294,6 +307,8 @@ class Daemon:
         self.question_options = {}
         # req_ids of session-done prompts: accept "go" words and "do <text>"
         self.free_text = set()
+        # session_id → iTerm2 fallback grant from the last delivered reply
+        self.iterm_grants = {}
         # (title, decision, time) of the last phone answer, so a reply that
         # arrives with nothing pending can say where the previous one went
         self.last_resolved = None
@@ -811,6 +826,7 @@ class Daemon:
                     )
             else:
                 # Write response file; hook process (child of terminal) injects
+                self._grant_iterm(session_id, decision)
                 self._write_response(response_file, decision)
             with self.lock:
                 self.pending.pop(req_id, None)
@@ -842,6 +858,7 @@ class Daemon:
                         f"{result.stderr.decode(errors='replace').strip()}"
                     )
             else:
+                self._grant_iterm(session_id, decision)
                 self._write_response(response_file, decision)
             with self.lock:
                 self.pending.pop(req_id, None)
@@ -908,6 +925,75 @@ class Daemon:
 
         self.send_ntfy(config, title, message, req_id, actions)
 
+    def _grant_iterm(self, session_id, decision):
+        """Allow the iTerm2 fallback for this session's just-delivered reply.
+        Texts = what the hook may type beyond single keys: an answer label
+        (newlines flattened, as the adapters do) or the Continue text."""
+        texts = set()
+        if decision.startswith('answer|'):
+            label = decision[7:]
+            texts.add(label.replace('\n', ' '))
+            if label == 'Continue':
+                texts.add(DONE_CONTINUE_TEXT)
+        with self.lock:
+            self.iterm_grants[session_id] = {
+                'at': time.time(), 'texts': texts,
+                'writes': ITERM_GRANT_WRITES, 'reads': ITERM_GRANT_READS,
+            }
+
+    @staticmethod
+    def _iterm_request_ok(msg):
+        parts = msg.get('parts')
+        target = msg.get('target')
+        return (msg.get('match_by') in ('id', 'tty')
+                and isinstance(msg.get('session_id'), str) and msg['session_id']
+                and isinstance(target, str) and target
+                and isinstance(parts, list) and parts
+                and all(isinstance(p, str) and (p in ('Y', 'R') or p.startswith('N:'))
+                        for p in parts))
+
+    def _iterm_take_grant(self, msg):
+        """Spend the session's grant on this request; False = refuse."""
+        parts = msg['parts']
+        writes = any(p != 'R' for p in parts)
+        with self.lock:
+            g = self.iterm_grants.get(msg['session_id'])
+            if not g or time.time() - g['at'] > ITERM_GRANT_SECS:
+                return False
+            for p in parts:
+                if p.startswith('N:') and len(p) > 3 and p[2:] not in g['texts']:
+                    return False
+            key = 'writes' if writes else 'reads'
+            if g[key] <= 0:
+                return False
+            g[key] -= 1
+            return True
+
+    def run_iterm(self, msg):
+        """Run hooks/iterm.applescript for a hook that can't (agent sandbox
+        blocks Apple Events). Only the installed script runs, with validated
+        argv — never caller-supplied AppleScript. Typed text is not logged."""
+        if not self._iterm_request_ok(msg):
+            return {'ok': False, 'error': 'invalid iterm request'}
+        if not self._iterm_take_grant(msg):
+            self.log.warning(f"iterm refused for session {msg['session_id'][:8]}: "
+                             "no matching delivered reply")
+            return {'ok': False, 'error': 'no delivered reply for this request'}
+        cmd = ['/usr/bin/osascript', ITERM_SCRIPT, msg['match_by'], msg['target'], *msg['parts']]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.log.warning(f"iterm {msg['match_by']} {msg['target'][:12]}: {e}")
+            return {'ok': False, 'error': str(e)}
+        if r.returncode != 0:
+            err = r.stderr.strip()[:300]
+            self.log.warning(f"iterm {msg['match_by']} {msg['target'][:12]}: {err}")
+            return {'ok': False, 'error': err}
+        out = r.stdout.rstrip('\n')
+        verdict = 'contents' if 'R' in msg['parts'] else out
+        self.log.info(f"iterm {msg['match_by']} {msg['target'][:12]} parts={len(msg['parts'])} → {verdict}")
+        return {'ok': True, 'out': out}
+
     def handle_connection(self, conn):
         try:
             data = b''
@@ -969,6 +1055,9 @@ class Daemon:
                 status['heartbeat_age'] = age(HEARTBEAT_PATH)
                 status['sse_age']       = age(SSE_HEARTBEAT_PATH)
                 conn.sendall(json.dumps(status).encode())
+
+            elif msg_type == 'iterm':
+                conn.sendall(json.dumps(self.run_iterm(msg)).encode())
 
             else:
                 conn.sendall(b'unknown')

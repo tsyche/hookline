@@ -213,6 +213,41 @@ run_cx FAKE_HOOK_PARENT="codex -a on-request" HOOKLINE_PROMPT_TTY=/dev/ttys011 F
 contains "cx-tui-run-untouched" 'prog=iTerm.app tty=/dev/ttys011 pane=none sid=w0t0p0:STALE-DAEMON-SESSION'
 rm -rf "$CX_BIN"
 
+# ── 12. Sandboxed hook: local osascript fails → daemon runs the script ──
+# grok's Seatbelt profile blocks Apple Events (-600). Fake osascript fails;
+# daemon_iterm is stubbed to record its argv and report success.
+FB_BIN=$(mktemp -d "${TMPDIR:-/tmp}/hookline-fb.XXXXXX")
+printf '#!/bin/bash\necho "execution error: Application is not running. (-600)" >&2\nexit 1\n' > "$FB_BIN/osascript"
+chmod +x "$FB_BIN/osascript"
+out=$(env -u HOOKLINE_FOCUS_DRY_RUN PATH="$FB_BIN:$PATH" TERM_SESSION_ID="w0t0p0:SESS-1" bash -c "
+  source '$REPO/hooks/core.sh'; log() { :; }
+  daemon_iterm() { echo \"daemon \$*\" >&2; printf true; }
+  iterm_send Escape && echo SENT" 2>&1)
+contains "fallback-daemon-called" 'daemon id SESS-1 N:'
+contains "fallback-send-succeeds" 'SENT'
+out=$(env -u HOOKLINE_FOCUS_DRY_RUN PATH="$FB_BIN:$PATH" TERM_SESSION_ID="w0t0p0:SESS-1" bash -c "
+  source '$REPO/hooks/core.sh'; log() { :; }
+  daemon_iterm() { return 1; }
+  iterm_send Escape || echo REFUSED" 2>&1)
+contains "fallback-daemon-down-refuses" 'REFUSED'
+# daemon_iterm names the session: the daemon only acts for that session's
+# just-delivered reply. A one-shot fake daemon echoes the request back.
+FB_SOCK="$FB_BIN/d.sock"
+/usr/bin/python3 - "$FB_SOCK" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)
+c, _ = s.accept(); data = b''
+while chunk := c.recv(65536):
+    data += chunk
+c.sendall(json.dumps({'ok': True, 'out': data.decode()}).encode()); c.close()
+PY
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$FB_SOCK" ] && break; sleep 0.2; done
+out=$(DAEMON_SOCK="$FB_SOCK" SESSION_ID="sess-42" bash -c "
+  source '$REPO/hooks/core.sh'; daemon_iterm id SESS-1 Y" 2>&1)
+wait
+contains "fallback-sends-session-id" '"session_id": "sess-42"'
+rm -rf "$FB_BIN"
+
 # ── 11. iTerm2 AppleScript compiles ──
 # Dry runs never execute it; a reserved word (`prop`) once made every iTerm2
 # write a syntax error. Needs osacompile + iTerm2's dictionary (macOS only).
