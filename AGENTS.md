@@ -32,8 +32,8 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   claude-hardcoded); in iTerm2, AppleScript `write text` into the prompt's own session by
   `TERM_SESSION_ID`/tty (`iterm_send`: no focus, no Accessibility); elsewhere osascript into
   the focused prompt window (`focus_or_refuse`). Untargetable = no injection + a phone notice.
-  codex ≥0.173 runs hooks from its app-server daemon (no tty ancestry, env frozen at daemon
-  start): `codex_resolve_terminal` then drops inherited `TERM_SESSION_ID`/`TMUX_PANE`/
+  codex ≥0.173 runs hooks from its app-server daemon (env and any tty are the launching tab's,
+  frozen at daemon start): `codex_resolve_terminal` then drops inherited `TERM_SESSION_ID`/`TMUX_PANE`/
   `TERM_PROGRAM` and re-derives them from the codex TUI whose cwd matches the payload
   (ambiguous or none = untargetable).
   Response-only (`ADAPTER_RESPONSE_ONLY=1`); local-answer signal = session rollout JSONL
@@ -50,8 +50,9 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   be grok's always-approve row) — the watcher injects: allow = the allow-once row's digit
   parsed off the pane screenshot (labels/order vary by prompt class; Enter is never safe;
   parse miss = no injection), deny = Ctrl+C (Esc parks focus), question answer = option
-  digit (auto-advances, auto-submits); outside tmux the screenshot is iTerm2 session
-  contents. Matcher = anchored grok-native names (`run_terminal_command`|`write`|
+  digit (auto-advances, auto-submits); outside tmux the screenshot is the prompt's own
+  session (iTerm2 by id/tty, Terminal.app by tty, WezTerm by `WEZTERM_PANE`), never the
+  focused one. Matcher = anchored grok-native names (`run_terminal_command`|`write`|
   `search_replace`|`ask_user_question` + claude aliases). Local-answer signal = raw
   `updates.jsonl` line count.
 - **Daemon** (`daemon/hookline-daemon`) — Python (stdlib only), managed by launchd

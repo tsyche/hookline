@@ -160,40 +160,50 @@ grok_allow_digit() {
   sed -nE 's/^[^0-9]*([0-9]+) \([^)]*\) (Yes, proceed|Yes|allow once)[^A-Za-z0-9]*$/\1/p' | head -1
 }
 
-# Screenshot of the card's pane/screen ("" = unreadable). tmux first, then the
-# bare-terminal backends: iTerm2 session contents, Terminal.app selected tab,
-# WezTerm focused pane (WEZTERM_PANE when set, else the focused pane from
-# `wezterm cli list`). Unknown terminals, a missing wezterm binary, or a
-# failed read echo nothing — callers must treat "" as "no screen" and inject
-# nothing (the prompt stays for the user to answer by hand).
+# Screenshot of the card's pane/screen ("" = unreadable). Always the prompt's
+# own session, never whatever is focused (the user may have switched tabs, and
+# a digit parsed off another screen would answer the card wrongly): tmux by
+# TMUX_PANE, iTerm2 by session id/tty (iterm_read), Terminal.app by tty,
+# WezTerm by WEZTERM_PANE. No stable target, an unknown terminal, a missing
+# wezterm binary, or a failed read echo nothing — callers must treat "" as
+# "no screen" and inject nothing (the prompt stays for the user to answer).
 grok_screen() {
-  local pane
+  local tty
   if [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
     tmux capture-pane -p -t "$TMUX_PANE" 2>/dev/null
     return
   fi
   case "${TERM_PROGRAM:-}" in
     iTerm.app)
-      osascript 2>/dev/null <<'EOF'
-tell application "iTerm2"
-  tell current session of current window to get contents
-end tell
-EOF
+      iterm_read
       ;;
     Apple_Terminal)
-      osascript -e 'tell application "Terminal" to get contents of selected tab of front window' 2>/dev/null
+      tty=$(prompt_tty)
+      [ -n "$tty" ] || return 0
+      terminal_read_applescript | osascript - "$tty" 2>/dev/null | grep -vx false
       ;;
     WezTerm)
-      command -v wezterm >/dev/null 2>&1 || return 0
-      pane="${WEZTERM_PANE:-}"
-      if [ -z "$pane" ]; then
-        pane=$(wezterm cli list --format json 2>/dev/null \
-          | jq -r '[.[] | select(.is_focused == true)][0].pane_id // empty' 2>/dev/null)
-      fi
-      [ -n "$pane" ] || return 0
-      wezterm cli get-text --pane-id "$pane" 2>/dev/null
+      [ -n "${WEZTERM_PANE:-}" ] && command -v wezterm >/dev/null 2>&1 || return 0
+      wezterm cli get-text --pane-id "$WEZTERM_PANE" 2>/dev/null
       ;;
   esac
+}
+
+# Terminal.app tab contents by tty (argv 1); "false" when no tab matches.
+terminal_read_applescript() {
+  cat <<'APPLESCRIPT'
+on run argv
+  set target to item 1 of argv
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is target then return contents of t
+      end repeat
+    end repeat
+  end tell
+  return false
+end run
+APPLESCRIPT
 }
 
 # allow   → parse the allow-once digit off the card and type it (Enter would

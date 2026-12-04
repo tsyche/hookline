@@ -44,14 +44,27 @@ adapter_normalize() {
   fi
 }
 
-# codex ≥0.173 runs hooks from its persistent app-server daemon: no tty
-# ancestry, and TERM_SESSION_ID / TMUX_PANE / TERM_PROGRAM are the daemon's,
-# frozen when it started — possibly another tab or pane. Never trust them
-# then: find the codex TUI whose cwd matches the payload, take its tty, and
-# re-derive the target from that (tmux pane by pane_tty, iTerm2/Terminal.app
-# by tty). Zero or several candidate ttys = untargetable → injection refuses.
+# codex ≥0.173 runs hooks from its persistent app-server daemon, so
+# TERM_SESSION_ID / TMUX_PANE / TERM_PROGRAM — and any tty ancestry — are the
+# daemon's: the tab that first launched it (0.174 parents the daemon to that
+# TUI), frozen at start, serving every later session in other tabs. Never
+# trust them then: find the codex TUI whose cwd matches the payload, take its
+# tty, and re-derive the target from that (tmux pane by pane_tty,
+# iTerm2/Terminal.app by tty). Zero or several candidate ttys = untargetable →
+# injection refuses.
+codex_daemon_run() {
+  local pid=$PPID cmd _
+  for _ in 1 2 3 4 5 6 7 8; do
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || return 1
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    case "$cmd" in *"codex app-server"*) return 0 ;; esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
+
 codex_resolve_terminal() {
-  [ -n "$(prompt_tty)" ] && return 0
+  codex_daemon_run || return 0
   unset TERM_SESSION_ID TMUX TMUX_PANE WEZTERM_PANE
   TERM_PROGRAM=unknown
   local pid tty comm cwd ttys="" tui_pid="" n pane app

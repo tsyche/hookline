@@ -299,6 +299,75 @@ end tell"
   [ "$(osascript -e "$script" 2>/dev/null)" = "true" ]
 }
 
+# AppleScript for iterm_send, kept separate so the gates can compile it
+# (osacompile): dry-run tests never run osascript, and an AppleScript syntax
+# error — `prop` is a reserved word — silently broke every iTerm2 write.
+iterm_applescript() {
+  cat <<'APPLESCRIPT'
+on run argv
+  set {matchBy, target} to {item 1 of argv, item 2 of argv}
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          if matchBy is "id" then
+            set hit to ((id of s) as string) is target
+          else
+            set hit to (tty of s) is target
+          end if
+          if hit then
+            repeat with i from 3 to count of argv
+              set p to item i of argv
+              if p is "R" then
+                return contents of s
+              else if p is "Y" then
+                tell s to write text "" newline yes
+              else if (length of p) > 2 then
+                tell s to write text (text 3 thru -1 of p) newline no
+              end if
+            end repeat
+            return true
+          end if
+        end repeat
+      end repeat
+    end repeat
+  end tell
+  return false
+end run
+APPLESCRIPT
+}
+
+# The prompt's iTerm2 session: sets prop/want (caller-local) to "id" and the
+# TERM_SESSION_ID UUID ("prefix:UUID" on current iTerm2, bare on older
+# builds), else "tty" and the prompt's tty. Returns 1 when neither exists.
+iterm_target() {
+  if [ -n "${TERM_SESSION_ID:-}" ]; then
+    prop="id"; want="${TERM_SESSION_ID##*:}"
+  else
+    want=$(prompt_tty)
+    [ -n "$want" ] || return 1
+    prop="tty"
+  fi
+}
+
+# Contents of the prompt's own iTerm2 session (same targeting as iterm_send),
+# never the front window's current session — that's whatever tab the user
+# switched to. Prints nothing when the session can't be found or read.
+# HOOKLINE_FOCUS_DRY_RUN=1 prints the call instead of running it (tests).
+iterm_read() {
+  local prop want res
+  iterm_target || return 0
+  if [ "${HOOKLINE_FOCUS_DRY_RUN:-0}" = 1 ]; then
+    printf 'iterm_read %s %s\n' "$prop" "$want"
+    return 0
+  fi
+  if ! res=$(iterm_applescript | osascript - "$prop" "$want" R 2>&1) || [ "$res" = "false" ]; then
+    log "iterm_read: no read ($prop $want): ${res:-empty}"
+    return 0
+  fi
+  printf '%s\n' "$res"
+}
+
 # iTerm2: write straight into the prompt's own session — by session id
 # (TERM_SESSION_ID, inherited from the agent's pane, so many open sessions
 # never get mixed up), or by tty when the id is missing. No focus change, no
@@ -310,14 +379,7 @@ end tell"
 # HOOKLINE_FOCUS_DRY_RUN=1 prints the call instead of running it (tests).
 iterm_send() {
   local prop want p args=()
-  if [ -n "${TERM_SESSION_ID:-}" ]; then
-    # "prefix:UUID" on current iTerm2, a bare UUID on older builds.
-    prop="id"; want="${TERM_SESSION_ID##*:}"
-  else
-    want=$(prompt_tty)
-    [ -n "$want" ] || return 1
-    prop="tty"
-  fi
+  iterm_target || return 1
   for p in "$@"; do
     case "$p" in
       Enter)  args+=("Y") ;;
@@ -335,37 +397,7 @@ iterm_send() {
   # stderr is kept for the log: a TCC/Automation denial (-1743) or a missing
   # session is otherwise indistinguishable.
   local res
-  res=$(osascript - "$prop" "$want" "${args[@]}" 2>&1 <<'APPLESCRIPT'
-on run argv
-  set {prop, want} to {item 1 of argv, item 2 of argv}
-  tell application "iTerm2"
-    repeat with w in windows
-      repeat with t in tabs of w
-        repeat with s in sessions of t
-          if prop is "id" then
-            set hit to ((id of s) as string) is want
-          else
-            set hit to (tty of s) is want
-          end if
-          if hit then
-            repeat with i from 3 to count of argv
-              set p to item i of argv
-              if p is "Y" then
-                tell s to write text "" newline yes
-              else if (length of p) > 2 then
-                tell s to write text (text 3 thru -1 of p) newline no
-              end if
-            end repeat
-            return true
-          end if
-        end repeat
-      end repeat
-    end repeat
-  end tell
-  return false
-end run
-APPLESCRIPT
-)
+  res=$(iterm_applescript | osascript - "$prop" "$want" "${args[@]}" 2>&1)
   [ "$res" = "true" ] && return 0
   log "iterm_send: no write ($prop $want): ${res:-empty}"
   return 1

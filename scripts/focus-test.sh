@@ -150,8 +150,9 @@ rm -rf "$TTY_BIN"
 # ── 10. codex daemon-run hooks: inherited terminal env is never trusted ──
 # codex ≥0.173 runs hooks from its app-server daemon (no tty ancestry, env
 # frozen at daemon start). The target must come from the codex TUI whose cwd
-# matches the payload. Fakes: ps (process table from $FAKE_PS, ancestry from
-# $FAKE_TREE "pid:ppid:comm"), lsof (cwd from $FAKE_CWD "pid:dir"), tmux panes.
+# matches the payload. Fakes: ps (process table from $FAKE_PS, TUI ancestry
+# from $FAKE_TREE "pid:ppid:comm", the hook's parent command from
+# $FAKE_HOOK_PARENT), lsof (cwd from $FAKE_CWD "pid:dir"), tmux panes.
 CX_BIN=$(mktemp -d "${TMPDIR:-/tmp}/hookline-cx.XXXXXX")
 cat > "$CX_BIN/ps" <<'FAKE'
 #!/bin/bash
@@ -161,6 +162,7 @@ case "$*" in
   *tty=*)  echo '??' ;;
   *ppid=*) for e in $FAKE_TREE; do [ "${e%%:*}" = "$pid" ] && { e=${e#*:}; echo "${e%%:*}"; }; done ;;
   *comm=*) for e in $FAKE_TREE; do [ "${e%%:*}" = "$pid" ] && echo "${e##*:}"; done ;;
+  *command=*) echo "$FAKE_HOOK_PARENT" ;;  # hook's ancestry: daemon or TUI
 esac
 FAKE
 cat > "$CX_BIN/lsof" <<'FAKE'
@@ -173,11 +175,12 @@ cat > "$CX_BIN/tmux" <<'FAKE'
 [ -n "${FAKE_PANES:-}" ] && printf '%s\n' "$FAKE_PANES"
 FAKE
 chmod +x "$CX_BIN"/*
+CX_DAEMON="/x/bin/codex app-server --listen unix:// --managed-daemon"
 ITREE="300:200:codex 200:100:login 100:1:/Applications/iTerm.app/Contents/MacOS/iTermServer-3.5.4"
 run_cx() { # run_cx <env KEY=VAL ...> — resolved target + iterm_send dry run in $out
   out=$(env -u HOOKLINE_PROMPT_TTY -u TMUX_PANE -u TMUX PATH="$CX_BIN:$PATH" \
     TERM_PROGRAM=iTerm.app TERM_SESSION_ID="w0t0p0:STALE-DAEMON-SESSION" \
-    HOOKLINE_FOCUS_DRY_RUN=1 FAKE_TREE="$ITREE" "$@" bash -c "
+    HOOKLINE_FOCUS_DRY_RUN=1 FAKE_TREE="$ITREE" FAKE_HOOK_PARENT="$CX_DAEMON" "$@" bash -c "
       source '$REPO/hooks/core.sh'; source '$REPO/hooks/adapters/codex.sh'
       log() { :; }; CWD=/w/proj
       codex_resolve_terminal
@@ -201,10 +204,26 @@ contains "cx-ambiguous-untargetable" 'prog=unknown tty= pane=none sid=none'
 # No TUI in the payload's dir: untargetable.
 run_cx FAKE_PS="300 ttys007 codex" FAKE_CWD="300:/w/other"
 contains "cx-no-match-untargetable" 'prog=unknown tty= pane=none'
-# Hook with real tty ancestry (pre-daemon codex): env left alone.
-run_cx HOOKLINE_PROMPT_TTY=/dev/ttys011 FAKE_PS="" FAKE_CWD=""
-contains "cx-tty-ancestry-untouched" 'prog=iTerm.app tty=/dev/ttys011 pane=none sid=w0t0p0:STALE-DAEMON-SESSION'
+# codex 0.174 parents the daemon to the TUI that launched it, so the hook
+# finds a tty — the launcher's, not the prompt's. Still resolve by cwd.
+run_cx HOOKLINE_PROMPT_TTY=/dev/ttys022 FAKE_PS="300 ttys007 codex" FAKE_CWD="300:/w/proj"
+contains "cx-daemon-with-tty-resolves" 'prog=iTerm.app tty=/dev/ttys007 pane=none sid=none'
+# Hook run by the TUI itself (pre-daemon codex): env left alone.
+run_cx FAKE_HOOK_PARENT="codex -a on-request" HOOKLINE_PROMPT_TTY=/dev/ttys011 FAKE_PS="" FAKE_CWD=""
+contains "cx-tui-run-untouched" 'prog=iTerm.app tty=/dev/ttys011 pane=none sid=w0t0p0:STALE-DAEMON-SESSION'
 rm -rf "$CX_BIN"
+
+# ── 11. iTerm2 AppleScript compiles ──
+# Dry runs never execute it; a reserved word (`prop`) once made every iTerm2
+# write a syntax error. Needs osacompile + iTerm2's dictionary (macOS only).
+if command -v osacompile >/dev/null 2>&1 && [ -d /Applications/iTerm.app ]; then
+  out=$(iterm_applescript | osacompile -o "${TMPDIR:-/tmp}/hookline-iterm.scpt" - 2>&1)
+  rc=$?
+  expect_rc "iterm-applescript-compiles" 0
+  rm -f "${TMPDIR:-/tmp}/hookline-iterm.scpt"
+else
+  echo "SKIP iterm-applescript-compiles (needs osacompile + iTerm2)"
+fi
 
 echo
 echo "focus-test: $PASS passed, $FAIL failed"

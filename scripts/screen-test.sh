@@ -14,9 +14,11 @@ PASS=0
 FAIL=0
 
 # shellcheck source=/dev/null
+source "$REPO/hooks/core.sh"
+# shellcheck source=/dev/null
 source "$REPO/hooks/adapters/grok.sh"
 
-FAKE_BIN=$(mktemp -d /tmp/hookline-screen.XXXXXX)
+FAKE_BIN=$(mktemp -d "${TMPDIR:-/tmp}/hookline-screen.XXXXXX")
 trap 'rm -rf "$FAKE_BIN"' EXIT
 export SCREEN_TEST_LOG="$FAKE_BIN/calls.log"
 export SCREEN_TEST_CARD="$FAKE_BIN/card.txt"
@@ -29,26 +31,21 @@ printf '%s\n' \
   '  4 (○) No, reject (type to add feedback)' \
   > "$SCREEN_TEST_CARD"
 
-# Fake osascript: logs argv; a no-arg call (the iTerm2 heredoc) also logs its
-# stdin script, then prints the card.
+# Fake osascript: logs argv; a stdin-script call (`osascript - args…`) also
+# logs the script, then prints the card.
 cat > "$FAKE_BIN/osascript" <<'FAKE'
 #!/bin/bash
 printf 'osascript %s\n' "$*" >> "${SCREEN_TEST_LOG:?}"
-if [ "$#" -eq 0 ]; then cat >> "${SCREEN_TEST_LOG:?}"; fi
+if [ "${1:-}" = "-" ]; then cat >> "${SCREEN_TEST_LOG:?}"; fi
 cat "${SCREEN_TEST_CARD:?}"
 FAKE
 
-# Fake wezterm: logs argv; `cli list --format json` reports pane 7 unfocused
-# and pane 9 focused, `cli get-text` serves the card only for 9 (pane id from
-# WEZTERM_PANE covers the 42 case).
+# Fake wezterm: logs argv; `cli get-text` serves the card for pane 42.
 cat > "$FAKE_BIN/wezterm" <<'FAKE'
 #!/bin/bash
 printf 'wezterm %s\n' "$*" >> "${SCREEN_TEST_LOG:?}"
 case "$*" in
-  "cli list --format json")
-    printf '%s\n' '[{"pane_id":7,"is_focused":false},{"pane_id":9,"is_focused":true}]'
-    ;;
-  "cli get-text --pane-id 9"|"cli get-text --pane-id 42")
+  "cli get-text --pane-id 42")
     cat "${SCREEN_TEST_CARD:?}"
     ;;
   *) exit 1 ;;
@@ -83,9 +80,9 @@ fail_log() { echo "FAIL $1"; while IFS= read -r l; do echo "  | $l"; done <<< "$
 # cases.
 run_screen() {
   : > "$SCREEN_TEST_LOG"
-  out=$(env -u TERM_PROGRAM -u TMUX_PANE -u WEZTERM_PANE \
-    PATH="$FAKE_BIN:$PATH" "$@" bash -c \
-    "source '$REPO/hooks/adapters/grok.sh'; grok_screen" 2>&1)
+  out=$(env -u TERM_PROGRAM -u TMUX_PANE -u WEZTERM_PANE -u TERM_SESSION_ID \
+    HOOKLINE_PROMPT_TTY="" PATH="$FAKE_BIN:$PATH" "$@" bash -c \
+    "source '$REPO/hooks/core.sh'; source '$REPO/hooks/adapters/grok.sh'; log() { :; }; grok_screen" 2>&1)
   dig=$(printf '%s\n' "$out" | grok_allow_digit)
   log=$(cat "$SCREEN_TEST_LOG" 2>/dev/null)
 }
@@ -96,17 +93,27 @@ contains "tmux-capture" '  3 (○) Yes, proceed'
 lcontains "tmux-targets-pane" 'tmux capture-pane -p -t 1'
 expect "tmux-digit" "$dig" "3"
 
-# ── 2. iTerm2: heredoc session-contents script ──
-run_screen TERM_PROGRAM=iTerm.app
+# ── 2. iTerm2: the prompt's own session by id, never the front window's ──
+run_screen TERM_PROGRAM=iTerm.app TERM_SESSION_ID="w0t1p2:EE10DC2D-81E3-4357-B9B2-38EA13CDE463"
 contains "iterm-card" '  3 (○) Yes, proceed'
-lcontains "iterm-script" 'tell current session of current window to get contents'
+lcontains "iterm-by-session-id" 'osascript - id EE10DC2D-81E3-4357-B9B2-38EA13CDE463 R'
+labsent "iterm-not-current-session" 'current session'
 expect "iterm-digit" "$dig" "3"
+run_screen TERM_PROGRAM=iTerm.app HOOKLINE_PROMPT_TTY=/dev/ttys005
+lcontains "iterm-by-tty" 'osascript - tty /dev/ttys005 R'
+run_screen TERM_PROGRAM=iTerm.app
+expect "iterm-untargetable-empty" "$out" ""
+expect "iterm-untargetable-no-call" "$log" ""
 
-# ── 3. Terminal.app: selected-tab contents (new backend) ──
-run_screen TERM_PROGRAM=Apple_Terminal
+# ── 3. Terminal.app: the prompt's tab by tty, never the front window's ──
+run_screen TERM_PROGRAM=Apple_Terminal HOOKLINE_PROMPT_TTY=/dev/ttys005
 contains "terminal-card" '  3 (○) Yes, proceed'
-lcontains "terminal-script" 'get contents of selected tab of front window'
+lcontains "terminal-by-tty" 'osascript - /dev/ttys005'
+labsent "terminal-not-front-window" 'front window'
 expect "terminal-digit" "$dig" "3"
+run_screen TERM_PROGRAM=Apple_Terminal
+expect "terminal-untargetable-empty" "$out" ""
+expect "terminal-untargetable-no-call" "$log" ""
 
 # ── 4. WezTerm with WEZTERM_PANE: get-text of that pane ──
 run_screen TERM_PROGRAM=WezTerm WEZTERM_PANE=42
@@ -115,13 +122,10 @@ lcontains "wezterm-pane-get-text" 'wezterm cli get-text --pane-id 42'
 labsent "wezterm-pane-no-list" 'cli list'
 expect "wezterm-pane-digit" "$dig" "3"
 
-# ── 5. WezTerm without WEZTERM_PANE: focused pane from cli list ──
+# ── 5. WezTerm without WEZTERM_PANE: no focused-pane guess ──
 run_screen TERM_PROGRAM=WezTerm
-contains "wezterm-focused-card" '  3 (○) Yes, proceed'
-lcontains "wezterm-list" 'wezterm cli list --format json'
-lcontains "wezterm-focused-pane" 'wezterm cli get-text --pane-id 9'
-labsent "wezterm-ignores-unfocused" 'pane-id 7'
-expect "wezterm-focused-digit" "$dig" "3"
+expect "wezterm-nopane-empty" "$out" ""
+expect "wezterm-nopane-no-call" "$log" ""
 
 # ── 6. unknown terminal: unreadable → "" → no digit, nothing called ──
 run_screen TERM_PROGRAM=Hyper
@@ -138,8 +142,19 @@ expect "wezterm-missing-no-digit" "$dig" ""
 
 # ── 8. unreadable screen into the injector's parse: no row → no inject ──
 printf '%s\n' '  prompt waiting' > "$SCREEN_TEST_CARD"
-run_screen TERM_PROGRAM=Apple_Terminal
+run_screen TERM_PROGRAM=Apple_Terminal HOOKLINE_PROMPT_TTY=/dev/ttys005
 expect "no-row-no-digit" "$dig" ""
+
+# ── 9. Terminal.app AppleScript compiles (dry fakes never run it; macOS only) ──
+if command -v osacompile >/dev/null 2>&1; then
+  if out=$(terminal_read_applescript | osacompile -o "$FAKE_BIN/t.scpt" - 2>&1); then
+    pass "terminal-applescript-compiles"
+  else
+    fail "terminal-applescript-compiles"
+  fi
+else
+  echo "SKIP terminal-applescript-compiles (needs osacompile)"
+fi
 
 echo
 echo "screen-test: $PASS passed, $FAIL failed"
