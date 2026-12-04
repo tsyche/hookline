@@ -252,6 +252,46 @@ class TestItermFallback(unittest.TestCase):
         self.assertEqual(reply, {"ok": False, "error": "-1743 not authorized"})
 
 
+class TestPruneStale(unittest.TestCase):
+    """prune_stale: old per-session leftovers go; live or recent ones stay."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=HOME)
+        os.mkdir(os.path.join(self.dir, "cooldowns"))
+        self.now = time.time()
+
+    def make(self, name, content="", age_days=3):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as f:
+            f.write(content)
+        t = self.now - age_days * 86400
+        os.utime(path, (t, t))
+        return path
+
+    def test_prunes_old_dead_and_keeps_live_recent_and_unknown(self):
+        gone = [self.make("session-a.lock", "999999"),          # dead pid
+                self.make("session-b.lock", "garbage"),         # unreadable pid
+                self.make("opencode-turn-ses_x", "\n"),
+                self.make("opencode-answered-ses_y", "\n"),
+                self.make("opc-reply-999999.sock"),
+                self.make("cooldowns/abc-Bash", "1")]
+        kept = [self.make("session-live.lock", str(os.getpid())),  # live watcher
+                self.make(f"opc-reply-{os.getpid()}.sock"),        # live plugin
+                self.make("session-new.lock", "999999", age_days=0.5),
+                self.make("opencode-turn-ses_new", "\n", age_days=0.5),
+                self.make("hookline.log", "x"),
+                self.make("config", "x")]
+        n = daemon_mod.prune_stale(self.dir, now=self.now)
+        self.assertEqual(n, len(gone))
+        for p in gone:
+            self.assertFalse(os.path.exists(p), p)
+        for p in kept:
+            self.assertTrue(os.path.exists(p), p)
+
+    def test_missing_dir_is_a_noop(self):
+        self.assertEqual(daemon_mod.prune_stale(os.path.join(self.dir, "nope")), 0)
+
+
 class TestResponseRouting(unittest.TestCase):
     def setUp(self):
         self.d = daemon_mod.Daemon()

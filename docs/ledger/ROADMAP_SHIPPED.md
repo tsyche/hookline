@@ -26,6 +26,7 @@ live only in untracked config (`~/.config/hookline/config`).
 | Phase 6 b3 | 2026-09-29 | question-body compression, one-line install, version check, grok adapter, bare-terminal multi-session targeting |
 | Snooze | 2026-09-30 | mute window (CLI + typed reply), watcher/daemon send guards |
 | v1.8.0 | 2026-09-30 | release covering the rows above + Linux Tier 1, doctor per-provider checks, `context` keyword; Phase 6 complete |
+| Stale-file prune | 2026-12-04 | daemon removes leftover session locks, opencode signal files/sockets, retired `cooldowns/` |
 
 ## v1.1 — Stable (archived)
 
@@ -385,3 +386,12 @@ Plan: `~/.claude/plans/archive/hookline-multi-provider.md`.
       headless binary
     - Verified: 12 daemon unit tests (`TestContextKeyword`), 2 golden register-payload
       cases (claude + opencode), full `check-gates` green
+
+## Phase 7 item — stale session files cleanup (shipped 2026-12-04, unreleased)
+
+- `~/.local/share/hookline` had ~215 leftovers nothing removed: 148 `session-*.lock`,
+  54 `opencode-turn-*`/`opencode-answered-*`, 2 `opc-reply-*.sock`, 11 files in the
+  retired `cooldowns/` dir (no code references it)
+- `prune_stale` in the daemon, at startup and every 6h: files older than 2 days go;
+  a lock or plugin socket whose PID is still alive is kept; unknown files are never touched
+- Verified: `TestPruneStale` daemon unit tests (2), full `check-gates` green

@@ -270,6 +270,72 @@ def _find_tmux():
 TMUX_BIN = _find_tmux()
 
 
+DATA_DIR        = os.path.expanduser("~/.local/share/hookline")
+STALE_AGE_SECS  = 2 * 86400
+PRUNE_EVERY_SECS = 6 * 3600
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OverflowError, ValueError):
+        return False
+    return True
+
+
+def prune_stale(data_dir=None, now=None, max_age=STALE_AGE_SECS):
+    """Remove per-session leftovers nothing cleans up: watcher locks
+    (session-*.lock) and opencode plugin reply sockets (opc-reply-<pid>.sock)
+    whose process is gone, opencode away-signal files (opencode-turn-*,
+    opencode-answered-*), and the retired cooldowns/ dir's files. Only files
+    older than max_age go; a lock or socket whose process lives is kept.
+    Returns the number removed."""
+    data_dir = data_dir or DATA_DIR
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        names = [(data_dir, n) for n in os.listdir(data_dir)]
+    except OSError:
+        return 0
+    cooldowns = os.path.join(data_dir, 'cooldowns')
+    if os.path.isdir(cooldowns):
+        names += [(cooldowns, n) for n in os.listdir(cooldowns)]
+    for d, name in names:
+        path = os.path.join(d, name)
+        pid = None
+        if d == cooldowns or name.startswith(('opencode-turn-', 'opencode-answered-')):
+            pass
+        elif name.startswith('session-') and name.endswith('.lock'):
+            try:
+                with open(path) as f:
+                    pid = int(f.read().strip() or 0)
+            except (OSError, ValueError):
+                pid = 0
+        elif name.startswith('opc-reply-') and name.endswith('.sock'):
+            try:
+                pid = int(name[len('opc-reply-'):-len('.sock')])
+            except ValueError:
+                pid = 0
+        else:
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if now - st.st_mtime < max_age or (pid and _pid_alive(pid)):
+            continue
+        try:
+            os.unlink(path)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def load_config():
     config = {}
     try:
@@ -1075,8 +1141,14 @@ class Daemon:
         server.listen(20)
         server.settimeout(1.0)
         self.log.info(f"listening on {SOCKET_PATH}")
+        last_prune = 0
         while not self._stop.is_set():
             touch(HEARTBEAT_PATH)
+            if time.time() - last_prune >= PRUNE_EVERY_SECS:
+                last_prune = time.time()
+                n = prune_stale()
+                if n:
+                    self.log.info(f"pruned {n} stale session file(s)")
             try:
                 conn, _ = server.accept()
                 threading.Thread(

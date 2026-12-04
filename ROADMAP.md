@@ -62,7 +62,6 @@ The setup wizard is what makes all tiers accessible. It should ask the right que
 - **Tool-aware notification priority** — writes to sensitive paths (`/etc`, repo root) get high-priority ntfy; `/tmp` writes get low priority
 
 - **grok: stop reusing Claude's Bash allowlist** — the grok adapter defers silently on any `permissions.allow` `Bash(...)` match in the Claude settings files, so with `Bash(*)` no grok shell command ever reaches the phone. Live repro (2026-12-04): after a phone Deny on a `write`, grok retried the same write as `run_terminal_command` (`printf … > file`), which hookline let through silently, so no phone alert went out. Fix: drop `settings_allowlist` from `hooks/adapters/grok.sh` (or read only grok's own rules) so grok's shell commands get its card plus a phone alert; keep safe prefixes. Add a golden case where `Bash(*)` still asks for grok
-- **Stale session files cleanup** — `~/.local/share/hookline` piles up `session-*.lock` and `opencode-*` files (~230 on 2026-12-04); nothing removes them. Prune ones whose PID is dead or older than a day (daemon startup or the watchdog run), with a sandboxed test
 - **Session-done alerts for grok** — opencode and codex ship (idle/`Stop` event → summary alert → `go` / `do <text>` reply). Claude intentionally skipped (mobile app covers it); grok payload unverified
 
 ## Phase 8 — Future

@@ -77,6 +77,8 @@ See [README.md](README.md) for full usage and [ROADMAP.md](ROADMAP.md) for plann
   launchd `StartInterval` / systemd 60s timer job that restarts the daemon when either
   goes stale — KeepAlive/Restart only catches processes that exit; it checks the
   platform's loaded/enabled state so a deliberately stopped daemon is never restarted.
+  `prune_stale` (startup + every 6h) removes >2-day-old session locks, opencode
+  signal files/sockets, and `cooldowns/` leftovers, keeping any whose PID is alive.
 - **CLI** (`hookline`) — Bash. `setup`, `status`, `doctor`, `topic`, `daemon start/stop/restart/status`.
 - **Install/uninstall** (`install.sh`, `uninstall.sh`), **tests** (`scripts/test.sh`,
   `scripts/hook-golden.sh` — sandboxed stdout contract tests, no network;
