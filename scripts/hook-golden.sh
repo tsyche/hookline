@@ -78,6 +78,8 @@ CFG
 run_case() {
   local name="$1" provider="$2" expected="$3" input="$4" setup="${5:-}"
   local h out rc
+  # Keep /tmp, not $TMPDIR: the fake daemon's socket path must fit macOS's
+  # 104-byte AF_UNIX limit, and the long /var/folders TMPDIR exceeds it.
   h=$(mktemp -d /tmp/hookline-golden.XXXXXX)
 
   setup_home "$h" "$setup"

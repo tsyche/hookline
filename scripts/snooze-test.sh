@@ -24,7 +24,7 @@ trap cleanup EXIT
 # new_home → sandbox HOME with the share dir prepared; echoes the path.
 new_home() {
   local h
-  h=$(mktemp -d /tmp/hookline-snooze.XXXXXX)
+  h=$(mktemp -d "${TMPDIR:-/tmp}/hookline-snooze.XXXXXX")
   CLEANUP_DIRS+=("$h")
   mkdir -p "$h/.local/share/hookline"
   echo "$h"

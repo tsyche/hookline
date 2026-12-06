@@ -24,7 +24,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sandbox="$(mktemp -d /tmp/hookline-install.XXXXXX)"
+sandbox="$(mktemp -d "${TMPDIR:-/tmp}/hookline-install.XXXXXX")"
 CLEANUP_DIRS+=("$sandbox")
 H="$sandbox/home"
 SETTINGS="$H/.claude/settings.json"

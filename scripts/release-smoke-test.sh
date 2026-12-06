@@ -22,7 +22,7 @@ trap cleanup EXIT
 GIT="git -c user.name=smoke -c user.email=smoke@test.invalid"
 
 # ── sandbox repo: v1.0.0 bump, then v1.2.3 bump (= HEAD), plus an orphan ──
-repo="$(mktemp -d /tmp/hookline-release-smoke.XXXXXX)"
+repo="$(mktemp -d "${TMPDIR:-/tmp}/hookline-release-smoke.XXXXXX")"
 CLEANUP_DIRS+=("$repo")
 mkdir -p "$repo/scripts"
 cp "$(cd "$(dirname "$0")" && pwd)/release-smoke.sh" "$repo/scripts/release-smoke.sh"
@@ -41,7 +41,7 @@ off_target="$(git -C "$repo" rev-parse HEAD)"
 $GIT -C "$repo" checkout -q main
 
 # Fake gh: dispatches on the requested JSON field, honors FAKE_GH_RC.
-bindir="$(mktemp -d /tmp/hookline-release-smoke.XXXXXX)"
+bindir="$(mktemp -d "${TMPDIR:-/tmp}/hookline-release-smoke.XXXXXX")"
 CLEANUP_DIRS+=("$bindir")
 cat > "$bindir/gh" <<'EOF'
 #!/usr/bin/env bash

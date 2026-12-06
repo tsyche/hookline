@@ -23,7 +23,7 @@ trap cleanup EXIT
 # new_sandbox → echoes "<home> <workdir>" with settings files prepared.
 new_sandbox() {
   local h w
-  h=$(mktemp -d /tmp/hookline-patterns.XXXXXX)
+  h=$(mktemp -d "${TMPDIR:-/tmp}/hookline-patterns.XXXXXX")
   CLEANUP_DIRS+=("$h")
   w="$h/work"
   mkdir -p "$w/.claude" "$h/.claude"
