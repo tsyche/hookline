@@ -11,6 +11,9 @@
 # Usage: bash scripts/hook-golden.sh
 set -u
 
+# shellcheck source=scripts/safe-mktemp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/safe-mktemp.sh" || exit 1
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="$REPO/hooks/hookline.sh"
 PYBIN="/usr/bin/python3"   # asdf-proof — repo convention (never bare python3)

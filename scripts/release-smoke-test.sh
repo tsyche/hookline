@@ -10,6 +10,9 @@
 # Usage: bash scripts/release-smoke-test.sh
 set -u
 
+# shellcheck source=scripts/safe-mktemp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/safe-mktemp.sh" || exit 1
+
 PASS=0
 FAIL=0
 

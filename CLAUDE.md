@@ -119,6 +119,7 @@ just focus-test     # sandboxed bare-terminal focus-targeting tests (dry-run, no
 just inject-test    # sandboxed keystroke-injection tests (submit delay, no blind typing)
 just screen-test    # sandboxed bare-terminal screen-capture tests (fake osascript/wezterm/tmux)
 just release-smoke-test # sandboxed release smoke check tests (fake gh, no network)
+just mktemp-guard-test # test scripts abort when mktemp fails
 just status         # config, daemon status, connectivity, recent log
 just lint           # shellcheck the shell scripts + py_compile the Python files
 just logs           # tail hook + daemon logs

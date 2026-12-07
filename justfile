@@ -60,7 +60,7 @@ test-plugin:
     node --test tests/test_plugin.mjs
 
 # Run every gate CI runs — the single source of truth for local + CI checks
-check-gates: lint golden test-daemon test-plugin doctor-test status-test patterns-test snooze-test install-test get-test focus-test inject-test screen-test release-smoke-test pre-commit-test check-docs
+check-gates: lint golden test-daemon test-plugin doctor-test status-test patterns-test snooze-test install-test get-test focus-test inject-test screen-test release-smoke-test pre-commit-test mktemp-guard-test check-docs
     @echo "all gates passed"
 
 # Sandboxed checks for `hookline doctor` (fake HOME, no network, no launchd)
@@ -98,6 +98,10 @@ snooze-test:
 # Sandboxed checks for the CLAUDE.md sync in .githooks/pre-commit (temp repos)
 pre-commit-test:
     bash scripts/pre-commit-test.sh
+
+# Test scripts must abort when mktemp fails (never write under /)
+mktemp-guard-test:
+    bash scripts/mktemp-guard-test.sh
 
 # Sandboxed install/uninstall round-trip tests (fake HOME, no launchd)
 install-test:

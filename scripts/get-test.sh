@@ -10,6 +10,9 @@
 # Usage: bash scripts/get-test.sh
 set -u
 
+# shellcheck source=scripts/safe-mktemp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/safe-mktemp.sh" || exit 1
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 GET="$REPO/get.sh"
 PASS=0

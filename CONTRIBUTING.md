@@ -43,7 +43,8 @@ gracefully when `just` or the recipe is absent, and both accept git's normal
 `--no-verify` bypass. CI runs the same checks either way.
 
 `just check-gates` composes: `lint golden test-daemon test-plugin doctor-test
-status-test patterns-test install-test release-smoke-test pre-commit-test
+status-test patterns-test snooze-test install-test get-test focus-test
+inject-test screen-test release-smoke-test pre-commit-test mktemp-guard-test
 check-docs`. The
 sandboxed suites run against a fake `HOME` and never touch the network,
 launchd, or your real config.

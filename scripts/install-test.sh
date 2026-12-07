@@ -14,6 +14,9 @@
 # Usage: bash scripts/install-test.sh
 set -u
 
+# shellcheck source=scripts/safe-mktemp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/safe-mktemp.sh" || exit 1
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0
 FAIL=0

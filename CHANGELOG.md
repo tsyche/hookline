@@ -14,6 +14,7 @@ Notable changes per release. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- Test scripts carried on with an empty sandbox HOME when `mktemp` failed, and tried to write fixtures under `/`. They now abort. New `mktemp-guard-test` gate.
 - Claude Code auto mode no longer prompts on every Edit/Write. A hook `ask` overrides the session's permission mode, so the claude adapter now reads `permission_mode` and defers silently, with no phone flow, in `auto`, `bypassPermissions`, and `dontAsk`, and for Edit/Write/NotebookEdit in `acceptEdits`. `default` and `plan` are unchanged. Wired through the optional `adapter_mode_skips_prompt` adapter hook, checked in `core_main` right after normalize. Tests: 7 golden cases.
 - Per-session leftovers piled up in `~/.local/share/hookline` forever (~215 on one machine): watcher locks, opencode signal files and reply sockets, and the retired `cooldowns/` dir. The daemon now prunes them at startup and every 6 hours: only files older than 2 days, never a lock or socket whose process is still running.
 - Commands matching both an allow rule and an ask rule were deferred silently (e.g. `git push` with `Bash(*)` plus `Bash(git push*)`): the agent showed its card but the phone never got an alert. An ask rule now wins over the allowlist and the safe-prefix list (Claude's precedence), for claude and grok.

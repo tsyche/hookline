@@ -9,6 +9,9 @@
 # Usage: bash scripts/patterns-test.sh
 set -u
 
+# shellcheck source=scripts/safe-mktemp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/safe-mktemp.sh" || exit 1
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 CLI="$REPO/hookline"
 PASS=0
