@@ -219,44 +219,62 @@ build_question_message() {
   log "question buttons: ${bc:-0} (qcount=${qcount:-?} opts=${nopts:-?} multiple=$multiple no_actions=${ADAPTER_NO_ACTIONS:-0})"
 }
 
-# Best-effort focus of the session that owns the pending prompt, run right
-# before keystroke injection in a bare terminal. With several sessions of the
-# same app open, System Events keystrokes land in whichever window that app
-# currently focuses — this selects the prompt's own window/tab first so the
-# phone answer reaches the right one (Phase 7 multi-session targeting).
-# tmux never reaches here (daemon/watcher send-keys target the pane directly).
-# Returns 1 when there is no stable id (Terminal.app, unknown terminals) —
-# callers keep the existing frontmost behavior. HOOKLINE_FOCUS_DRY_RUN=1
-# prints the command instead of running it (offline tests).
+# TTY of the terminal session that owns the prompt: the first ancestor with a
+# controlling tty (agent hooks often run detached — the hook's own parent tty
+# is "??"). HOOKLINE_PROMPT_TTY overrides (tests; "" = none found).
+prompt_tty() {
+  if [ -n "${HOOKLINE_PROMPT_TTY+set}" ]; then
+    printf '%s' "$HOOKLINE_PROMPT_TTY"
+    return 0
+  fi
+  local pid=$PPID t i
+  for i in 1 2 3 4 5 6 7 8; do
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || return 0
+    t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+    if [ -n "$t" ] && [ "$t" != "??" ]; then
+      printf '/dev/%s' "$t"
+      return 0
+    fi
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+}
+
+# Resolve the prompt's tty while the hook still runs in the foreground and
+# export it for the background watcher: once the hook exits, the watcher is
+# reparented to launchd (PPID 1) and its own ancestor walk finds nothing.
+capture_prompt_tty() {
+  [ -n "${HOOKLINE_PROMPT_TTY+set}" ] && return 0
+  HOOKLINE_PROMPT_TTY=$(prompt_tty)
+  export HOOKLINE_PROMPT_TTY
+}
+
+# Focus the session that owns the pending prompt, run right before keystroke
+# injection in a bare terminal. System Events keystrokes land in whatever is
+# frontmost, so this selects the prompt's own window/tab first: Terminal.app by
+# tty, WezTerm by pane id. iTerm2 never needs focus (iterm_send writes to the
+# session directly); tmux neither (send-keys targets the pane).
+# Returns 1 when the session can't be targeted (no stable id, unknown terminal,
+# or the session wasn't found) — callers must then NOT inject (focus_or_refuse).
+# HOOKLINE_FOCUS_DRY_RUN=1 prints the command instead of running it (tests).
 focus_prompt_window() {
-  local sid_uuid script
+  local script tty
   case "${TERM_PROGRAM:-}" in
-    iTerm.app)
-      [ -n "${TERM_SESSION_ID:-}" ] || return 1
-      # TERM_SESSION_ID is "prefix:UUID" on current iTerm2 (bare UUID on
-      # older builds) — the AppleScript session id is the UUID part.
-      sid_uuid="${TERM_SESSION_ID##*:}"
-      script="tell application \"iTerm2\"
-  set want to \"$sid_uuid\"
+    Apple_Terminal)
+      tty=$(prompt_tty)
+      [ -n "$tty" ] || return 1
+      script="tell application \"Terminal\"
   repeat with w in windows
     repeat with t in tabs of w
-      repeat with s in sessions of t
-        if (id of s) as string is want then
-          select t
-          select w
-          activate
-          return true
-        end if
-      end repeat
+      if tty of t is \"$tty\" then
+        set selected of t to true
+        set index of w to 1
+        activate
+        return true
+      end if
     end repeat
   end repeat
   return false
 end tell"
-      if [ "${HOOKLINE_FOCUS_DRY_RUN:-0}" = 1 ]; then
-        printf 'osascript %s\n' "$script"
-        return 0
-      fi
-      osascript -e "$script" >/dev/null 2>&1
       ;;
     WezTerm)
       [ -n "${WEZTERM_PANE:-}" ] || return 1
@@ -266,11 +284,231 @@ end tell"
       fi
       command -v wezterm >/dev/null 2>&1 || return 1
       wezterm cli activate-pane --pane-id "$WEZTERM_PANE" >/dev/null 2>&1
+      return
       ;;
     *)
       return 1
       ;;
   esac
+  if [ "${HOOKLINE_FOCUS_DRY_RUN:-0}" = 1 ]; then
+    printf 'osascript %s\n' "$script"
+    return 0
+  fi
+  # The script returns false when the session is gone — osascript still exits
+  # 0, so the printed result decides.
+  [ "$(osascript -e "$script" 2>/dev/null)" = "true" ]
+}
+
+# First Bash(...) rule in permissions.<list> (allow|ask) of the claude settings
+# files ($SETTINGS_GLOBAL, $SETTINGS_LOCAL — set by adapters that read them)
+# matching <cmd>: "pat*" is a prefix match, anything else exact. Echoes
+# "Bash(pat) in <file>"; returns 1 when nothing matches.
+settings_bash_match() {
+  local list="$1" cmd="$2" f pattern
+  for f in "${SETTINGS_GLOBAL:-}" "${SETTINGS_LOCAL:-}"; do
+    [ -n "$f" ] && [ -f "$f" ] || continue
+    while IFS= read -r pattern; do
+      [ -z "$pattern" ] && continue
+      if [[ "$pattern" == *\* && "$cmd" == "${pattern%\*}"* ]] || [ "$cmd" = "$pattern" ]; then
+        printf 'Bash(%s) in %s' "$pattern" "$f"
+        return 0
+      fi
+    done < <(jq -r --arg l "$list" '.permissions[$l][]? | select(startswith("Bash(")) | sub("Bash\\("; "") | sub("\\)$"; "")' "$f" 2>/dev/null)
+  done
+  return 1
+}
+
+# adapter_allowlist for adapters that read the claude settings files.
+settings_allowlist() {
+  local hit
+  hit=$(settings_bash_match allow "$1") || return 1
+  log "matches allowlist pattern $hit → defer silently"
+  adapter_emit_decision defer
+}
+
+# Directory holding core.sh and its data files (repo hooks/ or the installed
+# ~/.local/share/hookline/hooks/).
+HOOKLINE_HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# AppleScript shared by iterm_send/iterm_read and the daemon's fallback
+# (hooks/iterm.applescript, argv: matchBy target parts…; parts Y = Enter,
+# N:<text> = literal write, R = return the session's contents). The gates
+# compile it (osacompile): dry-run tests never run osascript, and an
+# AppleScript syntax error — `prop` is a reserved word — once silently broke
+# every iTerm2 write.
+iterm_applescript() {
+  cat "$HOOKLINE_HOOKS_DIR/iterm.applescript"
+}
+
+# Run the iTerm2 script: locally first, then through the daemon when local
+# osascript fails outright — an agent sandbox (grok's Seatbelt profile) blocks
+# Apple Events from the hook (-600 "Application isn't running"); the daemon
+# runs under launchd outside it. Prints the script's result ("true"/"false"
+# or the session contents); returns 1 when it couldn't run anywhere.
+iterm_osascript() {
+  local res
+  if res=$(iterm_applescript | osascript - "$@" 2>&1); then
+    printf '%s' "$res"
+    return 0
+  fi
+  log "iterm: local osascript failed (${res:-empty}), asking the daemon"
+  daemon_iterm "$@"
+}
+
+# Ask the daemon to run hooks/iterm.applescript (msg type "iterm"). The daemon
+# only acts for SESSION_ID's just-delivered phone reply (it refuses anything
+# else, so a sandboxed agent can't use it to type into other tabs). Prints the
+# script's result; returns 1 on a refusal, a daemon error or no daemon.
+daemon_iterm() {
+  [ -S "$DAEMON_SOCK" ] || return 1
+  "$PYBIN" - "$DAEMON_SOCK" "${SESSION_ID:-}" "$@" <<'PY' 2>>"${LOG_FILE:-/dev/null}"
+import json, socket, sys
+sock, session_id, match_by, target = sys.argv[1:5]
+parts = sys.argv[5:]
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(20)
+try:
+    s.connect(sock)
+    s.sendall(json.dumps({'type': 'iterm', 'session_id': session_id, 'match_by': match_by,
+                          'target': target, 'parts': parts}).encode())
+    s.shutdown(socket.SHUT_WR)
+    data = b''
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    reply = json.loads(data.decode())
+except Exception as e:
+    sys.stderr.write(f"daemon_iterm: {e}\n")
+    sys.exit(1)
+finally:
+    s.close()
+if not reply.get('ok'):
+    sys.stderr.write(f"daemon_iterm: {reply.get('error', 'failed')}\n")
+    sys.exit(1)
+sys.stdout.write(reply.get('out', ''))
+PY
+}
+
+# The prompt's iTerm2 session: sets prop/want (caller-local) to "id" and the
+# TERM_SESSION_ID UUID ("prefix:UUID" on current iTerm2, bare on older
+# builds), else "tty" and the prompt's tty. Returns 1 when neither exists.
+iterm_target() {
+  if [ -n "${TERM_SESSION_ID:-}" ]; then
+    prop="id"; want="${TERM_SESSION_ID##*:}"
+  else
+    want=$(prompt_tty)
+    [ -n "$want" ] || return 1
+    prop="tty"
+  fi
+}
+
+# Contents of the prompt's own iTerm2 session (same targeting as iterm_send),
+# never the front window's current session — that's whatever tab the user
+# switched to. Prints nothing when the session can't be found or read.
+# HOOKLINE_FOCUS_DRY_RUN=1 prints the call instead of running it (tests).
+iterm_read() {
+  local prop want res
+  iterm_target || return 0
+  if [ "${HOOKLINE_FOCUS_DRY_RUN:-0}" = 1 ]; then
+    printf 'iterm_read %s %s\n' "$prop" "$want"
+    return 0
+  fi
+  if ! res=$(iterm_osascript "$prop" "$want" R) || [ "$res" = "false" ]; then
+    log "iterm_read: no read ($prop $want): ${res:-empty}"
+    return 0
+  fi
+  printf '%s\n' "$res"
+}
+
+# iTerm2: write straight into the prompt's own session — by session id
+# (TERM_SESSION_ID, inherited from the agent's pane, so many open sessions
+# never get mixed up), or by tty when the id is missing. No focus change, no
+# System Events, no Accessibility: lands in background tabs and split panes.
+# Parts go out in order: Enter (an empty write plus newline — what codex
+# submits on), Escape, C-c, or literal text (no newline). Text travels as
+# osascript argv, never spliced into the script. Returns 1 when the session
+# isn't found: callers then inject nothing (iterm_or_refuse).
+# HOOKLINE_FOCUS_DRY_RUN=1 prints the call instead of running it (tests).
+iterm_send() {
+  local prop want p args=()
+  iterm_target || return 1
+  for p in "$@"; do
+    case "$p" in
+      Enter)  args+=("Y") ;;
+      Escape) args+=("N:"$'\e') ;;
+      C-c)    args+=("N:"$'\003') ;;
+      *)      args+=("N:$p") ;;
+    esac
+  done
+  if [ "${HOOKLINE_FOCUS_DRY_RUN:-0}" = 1 ]; then
+    printf 'iterm_send %s %s' "$prop" "$want"
+    printf ' %q' "${args[@]}"
+    printf '\n'
+    return 0
+  fi
+  local res
+  res=$(iterm_osascript "$prop" "$want" "${args[@]}")
+  [ "$res" = "true" ] && return 0
+  log "iterm_send: no write ($prop $want): ${res:-empty}"
+  return 1
+}
+
+# Fold text to ASCII for System Events keystroke, which mangles non-ASCII
+# (phone keyboards send curly quotes and long dashes). Punctuation maps to its
+# ASCII twin, accents drop (café → cafe); anything else (emoji, CJK) is
+# removed — exit 2 then, so the caller can say what was sent.
+ascii_fold() {
+  "$PYBIN" -c '
+import sys, unicodedata
+t = sys.stdin.read()
+m = {"\u2018": "\x27", "\u2019": "\x27", "\u201a": "\x27", "\u201c": "\"", "\u201d": "\"",
+     "\u201e": "\"", "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00a0": " "}
+t = unicodedata.normalize("NFKD", "".join(m.get(c, c) for c in t))
+out = "".join(c for c in t if ord(c) < 128)
+lost = any(ord(c) >= 128 and not unicodedata.combining(c) for c in t)
+sys.stdout.write(out)
+sys.exit(2 if lost else 0)'
+}
+
+# Best-effort info push to the alert topic (no buttons). Silent without a topic.
+# $1 = title suffix, $2 = body, $3 = ntfy tag (default warning), $4 = priority (3).
+ntfy_notice() {
+  local _topic="${HOOKLINE_TOPIC:-}" _server="${HOOKLINE_NTFY_SERVER:-https://ntfy.sh}" _msg="$2"
+  [ -z "$_topic" ] && return 0
+  [ -n "${ALERT_HEADER:-}" ] && _msg="$ALERT_HEADER"$'\n\n'"$_msg"
+  local _auth=()
+  [ -n "${HOOKLINE_NTFY_USERNAME:-}" ] && _auth=(-u "${HOOKLINE_NTFY_USERNAME}:${HOOKLINE_NTFY_PASSWORD}")
+  curl -s "${_auth[@]}" -H "Content-Type: application/json" \
+    -d "$(jq -nc \
+      --arg topic "$_topic" \
+      --arg title "[${PROVIDER:-hookline} · ${SESSION_LABEL:-}] $1" \
+      --arg message "$_msg" \
+      --arg tag "${3:-warning}" --arg prio "${4:-3}" \
+      '{topic:$topic,title:$title,message:$message,priority:($prio|tonumber),tags:[$tag]}')" \
+    "${_server}/" &>/dev/null
+}
+
+# Bare-terminal injection gate: focus the prompt's window, or refuse and tell
+# the phone. Never type into whatever happens to be frontmost — a late reply
+# would land in another agent's session, a chat box or an editor.
+focus_or_refuse() {
+  focus_prompt_window && return 0
+  refuse_injection
+}
+
+# iTerm2 counterpart: write the parts into the prompt's session, or refuse.
+iterm_or_refuse() {
+  iterm_send "$@" && return 0
+  refuse_injection
+}
+
+refuse_injection() {
+  log "background: can't target the prompt window (TERM_PROGRAM=${TERM_PROGRAM:-unset} tty=$(prompt_tty)), not injecting"
+  ntfy_notice "Reply not delivered" \
+    "Couldn't find the ${HOOKLINE_WAITING_AGENT:-agent} window to type into (terminal: ${TERM_PROGRAM:-unknown}). Answer at the terminal; tmux, iTerm2, Terminal.app and WezTerm are targetable."
+  return 1
 }
 
 core_main() {
@@ -315,10 +553,11 @@ core_main() {
 
   REQ_ID="$(date +%s)-$$"
   PARENT_TTY=$(ps -o tty= -p $PPID 2>/dev/null | tr -d ' ')
+  capture_prompt_tty
 
   log "=== PreToolUse hook fired ==="
   log "cwd: $CWD | project: $PROJECT | tmux_session: ${TMUX_SESSION:-none} | label: $SESSION_LABEL"
-  log "tool: $TOOL_NAME | parent_tty: $PARENT_TTY"
+  log "tool: $TOOL_NAME | parent_tty: $PARENT_TTY | prompt_tty: ${HOOKLINE_PROMPT_TTY:-none} | iterm_session: ${TERM_SESSION_ID:-none}"
   log "transcript_path: $TRANSCRIPT_PATH"
   log "session_id: $SESSION_ID"
 
@@ -329,16 +568,22 @@ core_main() {
   if [ -n "$cmd" ]; then
     log "extracted bash command: $cmd"
 
-    for prefix in "${SAFE_PREFIXES[@]}"; do
-      if [[ "$cmd" == "$prefix"* ]]; then
-        log "matches safe prefix: $prefix → defer silently"
-        adapter_emit_decision defer
+    # An ask rule beats allow (Claude's precedence; grok loads the same
+    # rules): the agent will show its card, so the phone must hear about it.
+    if ask_rule=$(settings_bash_match ask "$cmd"); then
+      log "matches ask rule $ask_rule → no silent defer, phone flow"
+    else
+      for prefix in "${SAFE_PREFIXES[@]}"; do
+        if [[ "$cmd" == "$prefix"* ]]; then
+          log "matches safe prefix: $prefix → defer silently"
+          adapter_emit_decision defer
+          exit 0
+        fi
+      done
+
+      if adapter_allowlist "$cmd"; then
         exit 0
       fi
-    done
-
-    if adapter_allowlist "$cmd"; then
-      exit 0
     fi
   fi
 
@@ -436,23 +681,11 @@ core_main() {
         log "background: snooze active, suppressing prompt-expired notification"
         return 0
       fi
-      local _topic="${HOOKLINE_TOPIC:-}"
-      local _server="${HOOKLINE_NTFY_SERVER:-https://ntfy.sh}"
-      [ -z "$_topic" ] && return
       local _msg="No response after ${PHONE_TIMEOUT}s — ${HOOKLINE_WAITING_AGENT} is waiting at the terminal"
       if [ "${EXTENDED_WAIT:-0}" -gt 0 ]; then
         _msg="${_msg}; phone still listening $((EXTENDED_WAIT / 60))m (reply retry)"
       fi
-      [ -n "$ALERT_HEADER" ] && _msg="$ALERT_HEADER"$'\n\n'"$_msg"
-      local _auth=()
-      [ -n "$HOOKLINE_NTFY_USERNAME" ] && _auth=(-u "${HOOKLINE_NTFY_USERNAME}:${HOOKLINE_NTFY_PASSWORD}")
-      curl -s "${_auth[@]}" -H "Content-Type: application/json" \
-        -d "$(jq -nc \
-          --arg topic "$_topic" \
-          --arg title "[$PROVIDER · $SESSION_LABEL] Prompt expired" \
-          --arg message "$_msg" \
-          '{topic:$topic,title:$title,message:$message,priority:2,tags:["hourglass_done"]}')" \
-        "${_server}/" &>/dev/null
+      ntfy_notice "Prompt expired" "$_msg" hourglass_done 2
     }
 
     # — Snooze: no phone traffic; keep watching for a local answer —

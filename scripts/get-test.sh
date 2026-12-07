@@ -24,7 +24,7 @@ trap cleanup EXIT
 [ -f "$GET" ] || { echo "get.sh not found: $GET"; exit 1; }
 
 # ── fixture: GitHub-style release tarballs from the working tree ──
-arc="$(mktemp -d /tmp/hookline-get.XXXXXX)"
+arc="$(mktemp -d "${TMPDIR:-/tmp}/hookline-get.XXXXXX")"
 CLEANUP_DIRS+=("$arc")
 mkdir -p "$arc/dist"
 
@@ -41,7 +41,7 @@ printf '{"tag_name":"v9.9.9"}' > "$arc/dist/latest.json"
 
 new_home() { # new_home -> echoes path
   local h
-  h=$(mktemp -d /tmp/hookline-gethome.XXXXXX)
+  h=$(mktemp -d "${TMPDIR:-/tmp}/hookline-gethome.XXXXXX")
   CLEANUP_DIRS+=("$h")
   mkdir -p "$h/.claude"
   printf '%s\n' '{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/x/other-hook"}]}]}}' \

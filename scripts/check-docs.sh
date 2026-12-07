@@ -31,7 +31,7 @@ if [[ -f justfile || -f Justfile ]]; then
 
   while IFS= read -r recipe; do
     [[ -z "$recipe" || "$recipe" == *- ]] && continue
-    if ! printf '%s\n' "$recipes" | grep -Fxq "$recipe"; then
+    if ! grep -Fxq "$recipe" <<< "$recipes"; then
       fail "documented just recipe does not exist: just $recipe"
     fi
   done < <(awk '

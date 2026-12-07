@@ -60,7 +60,7 @@ test-plugin:
     node --test tests/test_plugin.mjs
 
 # Run every gate CI runs — the single source of truth for local + CI checks
-check-gates: lint golden test-daemon test-plugin doctor-test status-test patterns-test snooze-test install-test get-test focus-test screen-test release-smoke-test check-docs
+check-gates: lint golden test-daemon test-plugin doctor-test status-test patterns-test snooze-test install-test get-test focus-test inject-test screen-test release-smoke-test pre-commit-test check-docs
     @echo "all gates passed"
 
 # Sandboxed checks for `hookline doctor` (fake HOME, no network, no launchd)
@@ -79,6 +79,10 @@ get-test:
 focus-test:
     bash scripts/focus-test.sh
 
+# Sandboxed keystroke-injection checks: submit delay, no blind typing (fake tmux/osascript)
+inject-test:
+    bash scripts/inject-test.sh
+
 # Sandboxed screen-capture checks for the grok card read (fake osascript/wezterm/tmux)
 screen-test:
     bash scripts/screen-test.sh
@@ -90,6 +94,10 @@ patterns-test:
 # Sandboxed checks for `hookline snooze` (fake HOME, no network, no daemon)
 snooze-test:
     bash scripts/snooze-test.sh
+
+# Sandboxed checks for the CLAUDE.md sync in .githooks/pre-commit (temp repos)
+pre-commit-test:
+    bash scripts/pre-commit-test.sh
 
 # Sandboxed install/uninstall round-trip tests (fake HOME, no launchd)
 install-test:

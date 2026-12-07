@@ -73,31 +73,7 @@ adapter_command() {
 # Return 0 if the command matches a permissions.allow[] pattern in the global
 # or local claude settings file (grok loads the same rules) — logs the match
 # and emits the defer decision itself.
-adapter_allowlist() {
-  local cmd="$1" _settings_file patterns pattern prefix
-  for _settings_file in "$SETTINGS_GLOBAL" "$SETTINGS_LOCAL"; do
-    [ -f "$_settings_file" ] || continue
-    patterns=$(jq -r '.permissions.allow[] | select(startswith("Bash(")) | sub("Bash\\("; "") | sub("\\)$"; "")' "$_settings_file" 2>/dev/null)
-    while IFS= read -r pattern; do
-      [ -z "$pattern" ] && continue
-      if [[ "$pattern" == *\* ]]; then
-        prefix="${pattern%\*}"
-        if [[ "$cmd" == "$prefix"* ]]; then
-          log "matches allowlist pattern in $_settings_file: Bash($pattern) → defer silently"
-          adapter_emit_decision defer
-          return 0
-        fi
-      else
-        if [ "$cmd" = "$pattern" ]; then
-          log "matches allowlist pattern (exact) in $_settings_file: Bash($pattern) → defer silently"
-          adapter_emit_decision defer
-          return 0
-        fi
-      fi
-    done <<< "$patterns"
-  done
-  return 1
-}
+adapter_allowlist() { settings_allowlist "$1"; }
 
 adapter_emit_decision() {
   jq -nc --arg d "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:$d}}'
@@ -160,40 +136,50 @@ grok_allow_digit() {
   sed -nE 's/^[^0-9]*([0-9]+) \([^)]*\) (Yes, proceed|Yes|allow once)[^A-Za-z0-9]*$/\1/p' | head -1
 }
 
-# Screenshot of the card's pane/screen ("" = unreadable). tmux first, then the
-# bare-terminal backends: iTerm2 session contents, Terminal.app selected tab,
-# WezTerm focused pane (WEZTERM_PANE when set, else the focused pane from
-# `wezterm cli list`). Unknown terminals, a missing wezterm binary, or a
-# failed read echo nothing — callers must treat "" as "no screen" and inject
-# nothing (the prompt stays for the user to answer by hand).
+# Screenshot of the card's pane/screen ("" = unreadable). Always the prompt's
+# own session, never whatever is focused (the user may have switched tabs, and
+# a digit parsed off another screen would answer the card wrongly): tmux by
+# TMUX_PANE, iTerm2 by session id/tty (iterm_read), Terminal.app by tty,
+# WezTerm by WEZTERM_PANE. No stable target, an unknown terminal, a missing
+# wezterm binary, or a failed read echo nothing — callers must treat "" as
+# "no screen" and inject nothing (the prompt stays for the user to answer).
 grok_screen() {
-  local pane
+  local tty
   if [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
     tmux capture-pane -p -t "$TMUX_PANE" 2>/dev/null
     return
   fi
   case "${TERM_PROGRAM:-}" in
     iTerm.app)
-      osascript 2>/dev/null <<'EOF'
-tell application "iTerm2"
-  tell current session of current window to get contents
-end tell
-EOF
+      iterm_read
       ;;
     Apple_Terminal)
-      osascript -e 'tell application "Terminal" to get contents of selected tab of front window' 2>/dev/null
+      tty=$(prompt_tty)
+      [ -n "$tty" ] || return 0
+      terminal_read_applescript | osascript - "$tty" 2>/dev/null | grep -vx false
       ;;
     WezTerm)
-      command -v wezterm >/dev/null 2>&1 || return 0
-      pane="${WEZTERM_PANE:-}"
-      if [ -z "$pane" ]; then
-        pane=$(wezterm cli list --format json 2>/dev/null \
-          | jq -r '[.[] | select(.is_focused == true)][0].pane_id // empty' 2>/dev/null)
-      fi
-      [ -n "$pane" ] || return 0
-      wezterm cli get-text --pane-id "$pane" 2>/dev/null
+      [ -n "${WEZTERM_PANE:-}" ] && command -v wezterm >/dev/null 2>&1 || return 0
+      wezterm cli get-text --pane-id "$WEZTERM_PANE" 2>/dev/null
       ;;
   esac
+}
+
+# Terminal.app tab contents by tty (argv 1); "false" when no tab matches.
+terminal_read_applescript() {
+  cat <<'APPLESCRIPT'
+on run argv
+  set target to item 1 of argv
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is target then return contents of t
+      end repeat
+    end repeat
+  end tell
+  return false
+end run
+APPLESCRIPT
 }
 
 # allow   → parse the allow-once digit off the card and type it (Enter would
@@ -235,9 +221,16 @@ adapter_inject() {
     else
       tmux send-keys -t "$TMUX_PANE" "$digit" 2>/dev/null
     fi
+  elif [ "$proc" = "iTerm2" ]; then
+    log "background: injecting '$action' ($label) via iTerm2 write text"
+    if [ "$action" = "deny" ]; then
+      iterm_or_refuse C-c
+    else
+      iterm_or_refuse "$digit"
+    fi
   else
-    log "background: injecting '$action' ($label) via frontmost app (osascript)"
-    focus_prompt_window || true
+    focus_or_refuse || return 0
+    log "background: injecting '$action' ($label) via focused window (osascript)"
     if [ -n "$proc" ]; then
       if [ "$action" = "deny" ]; then
         osascript -e "tell application \"System Events\" to tell process \"$proc\" to keystroke \"c\" using control down" 2>/dev/null

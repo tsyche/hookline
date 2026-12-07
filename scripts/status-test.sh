@@ -27,6 +27,8 @@ trap cleanup EXIT
 
 new_home() {
   local h
+  # Keep /tmp, not $TMPDIR: the fake daemon's socket path must fit macOS's
+  # 104-byte AF_UNIX limit, and the long /var/folders TMPDIR exceeds it.
   h=$(mktemp -d /tmp/hookline-status.XXXXXX)
   CLEANUP_DIRS+=("$h")
   mkdir -p "$h/.local/share/hookline/hooks" "$h/Library/LaunchAgents" \

@@ -3,10 +3,41 @@
 # docs gate so drift is caught before CI. Enable with `just hooks`
 # (sets repo-local core.hooksPath=.githooks). Bypass: --no-verify.
 
-if [ -f AGENTS.md ]; then
-  cp AGENTS.md CLAUDE.md
-  git add CLAUDE.md
-fi
+# Commit CLAUDE.md as a copy of the *staged* AGENTS.md, so unstaged or untracked
+# content can't ride along. On disk, the working AGENTS.md is mirrored to CLAUDE.md
+# (check-docs below compares them) only when CLAUDE.md holds nothing unique: it is
+# missing, or matches HEAD or the staged AGENTS.md. This is a copy of the function
+# in dotfile-matrix/git-hooks/pre-commit; keep the two in step.
+sync_claude_md() {
+  local mode="" sha="" stage="" claude_mode="" claude_sha="" head_sha
+  read -r mode sha stage _ < <(git ls-files -s -- AGENTS.md)
+  # Only a tracked, regular, merged file. "git add -N" lists an empty blob.
+  [[ "$mode" == 100* && "$stage" == 0 ]] || return 0
+  git diff --quiet --diff-filter=A -- AGENTS.md || return 0
+
+  read -r claude_mode claude_sha _ < <(git ls-files -s -- CLAUDE.md)
+  [[ "$claude_mode" != 120000 && ! -L CLAUDE.md ]] || return 0
+  [[ -n "$claude_sha" ]] || ! git check-ignore -q CLAUDE.md || return 0
+
+  head_sha="$(git rev-parse -q --verify HEAD:CLAUDE.md)"
+  if [[ "$claude_sha" != "$sha" ]]; then
+    if [[ -n "$claude_sha" && "$claude_sha" != "$head_sha" ]]; then
+      echo "pre-commit: staged CLAUDE.md differs from staged AGENTS.md; committing the AGENTS.md copy" >&2
+    fi
+    git update-index --add --cacheinfo "$mode,$sha,CLAUDE.md" || return 1
+  fi
+
+  [[ -f AGENTS.md ]] || return 0
+  cmp -s AGENTS.md CLAUDE.md && return 0
+  local disk=""
+  [[ ! -e CLAUDE.md ]] || disk="$(git hash-object --path=CLAUDE.md CLAUDE.md)"
+  if [[ -z "$disk" || "$disk" == "$head_sha" || "$disk" == "$sha" ]]; then
+    cp AGENTS.md CLAUDE.md
+  else
+    echo "pre-commit: left the working CLAUDE.md unchanged (it has its own edits); compare it with AGENTS.md" >&2
+  fi
+}
+sync_claude_md || exit 1
 
 # Checks the working tree, not just the staged snapshot. Repos without a
 # `check-docs` recipe skip it (this file may be copied between repos).

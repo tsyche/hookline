@@ -41,31 +41,7 @@ adapter_command() {
 
 # Return 0 if the command matches a permissions.allow[] pattern in the global
 # or local settings file — logs the match and emits the defer decision itself.
-adapter_allowlist() {
-  local cmd="$1" _settings_file patterns pattern prefix
-  for _settings_file in "$SETTINGS_GLOBAL" "$SETTINGS_LOCAL"; do
-    [ -f "$_settings_file" ] || continue
-    patterns=$(jq -r '.permissions.allow[] | select(startswith("Bash(")) | sub("Bash\\("; "") | sub("\\)$"; "")' "$_settings_file" 2>/dev/null)
-    while IFS= read -r pattern; do
-      [ -z "$pattern" ] && continue
-      if [[ "$pattern" == *\* ]]; then
-        prefix="${pattern%\*}"
-        if [[ "$cmd" == "$prefix"* ]]; then
-          log "matches allowlist pattern in $_settings_file: Bash($pattern) → defer silently"
-          adapter_emit_decision defer
-          return 0
-        fi
-      else
-        if [ "$cmd" = "$pattern" ]; then
-          log "matches allowlist pattern (exact) in $_settings_file: Bash($pattern) → defer silently"
-          adapter_emit_decision defer
-          return 0
-        fi
-      fi
-    done <<< "$patterns"
-  done
-  return 1
-}
+adapter_allowlist() { settings_allowlist "$1"; }
 
 # Return 0 when the session's permission mode won't prompt for this tool. A
 # hook "ask" overrides the mode, so emitting it here forced a prompt on every
@@ -139,15 +115,26 @@ adapter_inject() {
     WezTerm)        proc="WezTerm" ;;
   esac
   log "background: injecting '$action' ($label) via ${TERM_PROGRAM:-frontmost}"
+  local idx=1
   if [ "$action" = "answer" ]; then
-    local idx
     idx=$(echo "${ADAPTER_OPTIONS:-[]}" | jq -r --arg l "$label" \
       'index($l) // -1 | . + 1' 2>/dev/null)
     if [ -z "$idx" ] || [ "$idx" -le 0 ] 2>/dev/null; then
       log "background: answer label '$label' not in option list, ignoring"
       return 0
     fi
-    focus_prompt_window || true
+  fi
+  # iTerm2: write into the prompt's own session, no focus or System Events.
+  if [ "$proc" = "iTerm2" ]; then
+    if [ "$action" = "deny" ]; then
+      iterm_or_refuse Escape
+    else
+      iterm_or_refuse "$idx" Enter
+    fi
+    return 0
+  fi
+  if [ "$action" = "answer" ]; then
+    focus_or_refuse || return 0
     if [ -n "$proc" ]; then
       osascript \
         -e "tell application \"System Events\" to tell process \"$proc\" to keystroke \"$idx\"" \
@@ -160,14 +147,14 @@ adapter_inject() {
         2>/dev/null
     fi
   elif [ "$action" = "deny" ]; then
-    focus_prompt_window || true
+    focus_or_refuse || return 0
     if [ -n "$proc" ]; then
       osascript -e "tell application \"System Events\" to tell process \"$proc\" to key code 53" 2>/dev/null
     else
       osascript -e "tell application \"System Events\" to key code 53" 2>/dev/null
     fi
   else
-    focus_prompt_window || true
+    focus_or_refuse || return 0
     if [ -n "$proc" ]; then
       osascript \
         -e "tell application \"System Events\" to tell process \"$proc\" to keystroke \"1\"" \

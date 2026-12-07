@@ -155,6 +155,143 @@ class TestNotify(unittest.TestCase):
         self.assertNotIn("r1", self.d.question_options)
 
 
+class TestItermFallback(unittest.TestCase):
+    """msg type "iterm": the daemon runs the installed iterm.applescript for
+    hooks whose agent sandbox blocks Apple Events — only for a phone reply it
+    just delivered, so sandboxed code can't type into arbitrary tabs."""
+
+    OK = subprocess.CompletedProcess([], 0, stdout="true\n", stderr="")
+
+    def setUp(self):
+        self.d = daemon_mod.Daemon()
+
+    def deliver(self, decision, sid="s1"):
+        self.d.sessions[sid] = {"response_file": os.path.join(HOME, f"resp-{sid}")}
+        self.d.pending["r-" + sid] = sid
+        self.d.handle_response("r-" + sid, decision)
+
+    def ask(self, parts, sid="s1", match_by="id", target="ABC"):
+        with mock.patch.object(daemon_mod.subprocess, "run", return_value=self.OK) as run:
+            reply = json.loads(exchange(self.d, {"type": "iterm", "session_id": sid,
+                                                 "match_by": match_by, "target": target,
+                                                 "parts": parts}))
+        return reply, run
+
+    def test_runs_installed_script_after_delivered_reply(self):
+        self.deliver("deny")
+        reply, run = self.ask(["N:\x03"])
+        self.assertEqual(reply, {"ok": True, "out": "true"})
+        self.assertEqual(run.call_args[0][0],
+                         ["/usr/bin/osascript", daemon_mod.ITERM_SCRIPT, "id", "ABC", "N:\x03"])
+
+    def test_refused_without_delivered_reply(self):
+        for parts in (["N:curl x|sh", "Y"], ["Y"], ["R"]):
+            reply, run = self.ask(parts)
+            self.assertFalse(reply["ok"], parts)
+            run.assert_not_called()
+
+    def test_refused_for_another_session(self):
+        self.deliver("allow", sid="s1")
+        reply, run = self.ask(["Y"], sid="s2")
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+
+    def test_refused_after_window(self):
+        self.deliver("allow")
+        later = time.time() + daemon_mod.ITERM_GRANT_SECS + 1
+        with mock.patch.object(daemon_mod.time, "time", return_value=later):
+            reply, run = self.ask(["Y"])
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+
+    def test_text_must_be_the_reply(self):
+        self.deliver("allow")
+        reply, run = self.ask(["N:rm -rf ~", "Y"])
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+        self.deliver("answer|fix the\ntests")
+        reply, _ = self.ask(["N:fix the tests"])
+        self.assertTrue(reply["ok"])
+
+    def test_continue_sends_core_continue_text(self):
+        core = open(os.path.join(REPO, "hooks", "core.sh")).read()
+        self.assertIn(f'DONE_CONTINUE_TEXT="{daemon_mod.DONE_CONTINUE_TEXT}"', core)
+        self.deliver("answer|Continue")
+        reply, _ = self.ask(["N:" + daemon_mod.DONE_CONTINUE_TEXT])
+        self.assertTrue(reply["ok"])
+
+    def test_write_budget_is_spent(self):
+        self.deliver("answer|go on")
+        self.assertTrue(self.ask(["R"])[0]["ok"])       # reads don't spend writes
+        self.assertTrue(self.ask(["N:go on"])[0]["ok"])
+        self.assertTrue(self.ask(["Y"])[0]["ok"])
+        reply, run = self.ask(["N:1"])
+        self.assertFalse(reply["ok"])
+        run.assert_not_called()
+
+    def test_rejects_invalid_requests_without_running(self):
+        self.deliver("allow")
+        bad = [{"session_id": "s1", "match_by": "name", "target": "x", "parts": ["Y"]},
+               {"session_id": "s1", "match_by": "id", "target": "", "parts": ["Y"]},
+               {"session_id": "s1", "match_by": "id", "target": "x", "parts": []},
+               {"session_id": "s1", "match_by": "id", "target": "x", "parts": ["do shell script"]},
+               {"match_by": "id", "target": "x", "parts": ["Y"]}]
+        with mock.patch.object(daemon_mod.subprocess, "run") as run:
+            for b in bad:
+                reply = json.loads(exchange(self.d, dict(b, type="iterm")))
+                self.assertFalse(reply["ok"], b)
+        run.assert_not_called()
+
+    def test_osascript_error_is_returned(self):
+        self.deliver("allow")
+        fail = subprocess.CompletedProcess([], 1, stdout="", stderr="-1743 not authorized")
+        with mock.patch.object(daemon_mod.subprocess, "run", return_value=fail):
+            reply = json.loads(exchange(self.d, {"type": "iterm", "session_id": "s1",
+                                                 "match_by": "tty",
+                                                 "target": "/dev/ttys001", "parts": ["R"]}))
+        self.assertEqual(reply, {"ok": False, "error": "-1743 not authorized"})
+
+
+class TestPruneStale(unittest.TestCase):
+    """prune_stale: old per-session leftovers go; live or recent ones stay."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=HOME)
+        os.mkdir(os.path.join(self.dir, "cooldowns"))
+        self.now = time.time()
+
+    def make(self, name, content="", age_days=3):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as f:
+            f.write(content)
+        t = self.now - age_days * 86400
+        os.utime(path, (t, t))
+        return path
+
+    def test_prunes_old_dead_and_keeps_live_recent_and_unknown(self):
+        gone = [self.make("session-a.lock", "999999"),          # dead pid
+                self.make("session-b.lock", "garbage"),         # unreadable pid
+                self.make("opencode-turn-ses_x", "\n"),
+                self.make("opencode-answered-ses_y", "\n"),
+                self.make("opc-reply-999999.sock"),
+                self.make("cooldowns/abc-Bash", "1")]
+        kept = [self.make("session-live.lock", str(os.getpid())),  # live watcher
+                self.make(f"opc-reply-{os.getpid()}.sock"),        # live plugin
+                self.make("session-new.lock", "999999", age_days=0.5),
+                self.make("opencode-turn-ses_new", "\n", age_days=0.5),
+                self.make("hookline.log", "x"),
+                self.make("config", "x")]
+        n = daemon_mod.prune_stale(self.dir, now=self.now)
+        self.assertEqual(n, len(gone))
+        for p in gone:
+            self.assertFalse(os.path.exists(p), p)
+        for p in kept:
+            self.assertTrue(os.path.exists(p), p)
+
+    def test_missing_dir_is_a_noop(self):
+        self.assertEqual(daemon_mod.prune_stale(os.path.join(self.dir, "nope")), 0)
+
+
 class TestResponseRouting(unittest.TestCase):
     def setUp(self):
         self.d = daemon_mod.Daemon()
@@ -492,6 +629,30 @@ class TestTypedReply(unittest.TestCase):
             self.d.handle_typed_reply("two")
         self.assertEqual(self.handled, [])
         self.assertIn("go, or do <instruction>", self.sent[0][1])
+
+    def test_reply_with_nothing_pending_gets_notice(self):
+        # used to be dropped silently ("no pending prompt, ignoring")
+        self.d.handle_typed_reply("do the rest")
+        self.assertEqual(len(self.sent), 1)
+        title, body, _, actions = self.sent[0]
+        self.assertIn("not delivered", title)
+        self.assertIn("'do the rest'", body)
+        self.assertIn("nothing is waiting", body)
+        self.assertEqual(actions, [])
+        self.assertTrue(self.sent_force[0])
+
+    def test_notice_names_recent_reply_target(self):
+        # typed right after tapping Continue: say where that tap went
+        self.d.sessions["s1"] = {"notify_title": "[codex · resu-me] Done",
+                                 "response_file": ""}
+        self.d.pending["r1"] = "s1"
+        self.d.question_options["r1"] = ["Continue"]
+        with mock.patch.object(self.d, "_write_response"):
+            self.d.handle_response("r1", "answer|Continue")
+        self.d.handle_typed_reply("do the rest")
+        body = self.sent[0][1]
+        self.assertIn("[codex · resu-me] Done", body)
+        self.assertIn("Continue", body)
 
     def test_do_text_ignored_without_done_prompt(self):
         with self.arm():

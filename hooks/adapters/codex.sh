@@ -38,9 +38,69 @@ adapter_normalize() {
     TRANSCRIPT_PATH=$(ls -t "${HOME}"/.codex/sessions/*/*/*/*.jsonl 2>/dev/null | head -1)
   fi
   SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
+  codex_resolve_terminal
   if [ "$(echo "$INPUT" | jq -r '.hook_event_name // empty')" = "Stop" ]; then
     codex_normalize_stop
   fi
+}
+
+# codex ≥0.173 runs hooks from its persistent app-server daemon, so
+# TERM_SESSION_ID / TMUX_PANE / TERM_PROGRAM — and any tty ancestry — are the
+# daemon's: the tab that first launched it (0.174 parents the daemon to that
+# TUI), frozen at start, serving every later session in other tabs. Never
+# trust them then: find the codex TUI whose cwd matches the payload, take its
+# tty, and re-derive the target from that (tmux pane by pane_tty,
+# iTerm2/Terminal.app by tty). Zero or several candidate ttys = untargetable →
+# injection refuses.
+codex_daemon_run() {
+  local pid=$PPID cmd _
+  for _ in 1 2 3 4 5 6 7 8; do
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || return 1
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    case "$cmd" in *"codex app-server"*) return 0 ;; esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
+
+codex_resolve_terminal() {
+  codex_daemon_run || return 0
+  unset TERM_SESSION_ID TMUX TMUX_PANE WEZTERM_PANE
+  TERM_PROGRAM=unknown
+  local pid tty comm cwd ttys="" tui_pid="" n pane app
+  while read -r pid tty comm; do
+    [ "${comm##*/}" = codex ] && [ -n "$tty" ] && [ "$tty" != "??" ] || continue
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    [ -n "$CWD" ] && [ "$cwd" = "$CWD" ] || continue
+    case " $ttys " in *" $tty "*) ;; *) ttys="${ttys:+$ttys }$tty"; tui_pid=$pid ;; esac
+  done < <(ps -axo pid=,tty=,comm= 2>/dev/null)
+  n=$(printf '%s' "$ttys" | wc -w | tr -d ' ')
+  if [ "$n" != 1 ]; then
+    HOOKLINE_PROMPT_TTY=""
+    export HOOKLINE_PROMPT_TTY TERM_PROGRAM
+    log "codex: daemon-run hook, $n codex TUI ttys match cwd '$CWD' — untargetable"
+    return 0
+  fi
+  HOOKLINE_PROMPT_TTY="/dev/$ttys"
+  pane=$(tmux list-panes -a -F '#{pane_tty} #{pane_id}' 2>/dev/null \
+    | awk -v t="$HOOKLINE_PROMPT_TTY" '$1 == t { print $2; exit }')
+  if [ -n "$pane" ]; then
+    TMUX_PANE=$pane
+    export TMUX_PANE
+  else
+    pid=$tui_pid
+    for _ in 1 2 3 4 5 6 7 8; do
+      pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+      [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || break
+      app=$(ps -o comm= -p "$pid" 2>/dev/null)
+      case "${app##*/}" in
+        iTerm2|iTermServer*) TERM_PROGRAM=iTerm.app; break ;;
+        Terminal)            TERM_PROGRAM=Apple_Terminal; break ;;
+      esac
+    done
+  fi
+  export HOOKLINE_PROMPT_TTY TERM_PROGRAM
+  log "codex: daemon-run hook, TUI pid $tui_pid tty $HOOKLINE_PROMPT_TTY → ${TMUX_PANE:+tmux $TMUX_PANE}${TMUX_PANE:-$TERM_PROGRAM}"
 }
 
 # Stop event = a turn finished (session-done alert). Exits silently (stdout
@@ -143,8 +203,9 @@ adapter_progress_lines() {
 # pane — the hook is codex's child): focus-independent, works attached or
 # detached. The daemon can't do this for us — its tmux keys are claude-specific
 # (1/Enter, Esc) — hence ADAPTER_RESPONSE_ONLY=1 with watcher-side injection.
-# Bare terminals fall back to frontmost-app osascript (claude's non-tmux path:
-# the approval menu must be focused for a phone answer to matter at all).
+# iTerm2 writes into the prompt's own session (iterm_send). Other bare
+# terminals focus the prompt's window first (focus_or_refuse). Either way,
+# nothing is injected when the session can't be targeted.
 adapter_inject() {
   local action="$1" label="$2" key
   if [ -n "${IS_DONE:-}" ]; then
@@ -158,9 +219,12 @@ adapter_inject() {
   if [ -n "${TMUX_PANE:-}" ] && command -v tmux &>/dev/null; then
     log "background: injecting '$action' ($label) via tmux send-keys to pane $TMUX_PANE"
     tmux send-keys -t "$TMUX_PANE" "$key" 2>/dev/null
+  elif [ "${TERM_PROGRAM:-}" = iTerm.app ]; then
+    log "background: injecting '$action' ($label) via iTerm2 write text"
+    iterm_or_refuse "$key"
   else
-    log "background: injecting '$action' ($label) via frontmost app (osascript)"
-    focus_prompt_window || true
+    focus_or_refuse || return 0
+    log "background: injecting '$action' ($label) via focused window (osascript)"
     if [ "$action" = "deny" ]; then
       osascript -e 'tell application "System Events" to key code 53' 2>/dev/null
     else
@@ -172,6 +236,10 @@ adapter_inject() {
 # Session-done reply: type the prompt into codex's idle composer and submit.
 # 'go' (label Continue) sends the standing continue text; 'do <text>' arrives
 # as the label itself. Newlines flatten so Enter is the only submit.
+# Enter goes out CODEX_SUBMIT_DELAY seconds after the text: codex's composer
+# treats a fast keystroke burst as a paste and turns an Enter inside that
+# window into a newline — the prompt was typed but never sent.
+CODEX_SUBMIT_DELAY=1
 codex_inject_prompt() {
   local action="$1" label="$2" text
   [ "$action" = "answer" ] || { log "background: ignoring '$action' for session-done alert"; return 0; }
@@ -181,13 +249,29 @@ codex_inject_prompt() {
   if [ -n "${TMUX_PANE:-}" ] && command -v tmux &>/dev/null; then
     log "background: typing continue prompt via tmux send-keys to pane $TMUX_PANE"
     tmux send-keys -t "$TMUX_PANE" -l -- "$text" 2>/dev/null
+    sleep "$CODEX_SUBMIT_DELAY"
     tmux send-keys -t "$TMUX_PANE" Enter 2>/dev/null
+  elif [ "${TERM_PROGRAM:-}" = iTerm.app ]; then
+    # Exact text (no ASCII fold): write text isn't a keystroke.
+    log "background: typing continue prompt via iTerm2 write text"
+    iterm_or_refuse "$text" || return 0
+    sleep "$CODEX_SUBMIT_DELAY"
+    iterm_send Enter
   else
-    log "background: typing continue prompt via frontmost app (osascript)"
-    focus_prompt_window || true
+    focus_or_refuse || return 0
+    local folded
+    folded=$(printf '%s' "$text" | ascii_fold)
+    if [ $? -eq 2 ]; then
+      log "background: non-ASCII characters dropped for osascript, sending: $folded"
+      ntfy_notice "Reply sent with changes" \
+        "Emoji/non-Latin characters can't be typed in this terminal (tmux and iTerm2 can). Sent: $folded"
+    fi
+    text="$folded"
+    log "background: typing continue prompt via focused window (osascript)"
     text=${text//\\/\\\\}
     text=${text//\"/\\\"}
-    osascript -e "tell application \"System Events\" to keystroke \"$text\"" \
-      -e 'tell application "System Events" to key code 36' 2>/dev/null
+    osascript -e "tell application \"System Events\" to keystroke \"$text\"" 2>/dev/null
+    sleep "$CODEX_SUBMIT_DELAY"
+    osascript -e 'tell application "System Events" to key code 36' 2>/dev/null
   fi
 }
